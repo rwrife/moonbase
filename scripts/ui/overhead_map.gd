@@ -271,17 +271,40 @@ class _RadarCanvas extends Control:
 			var bp := _world_to_canvas(Vector2(boulder.x, boulder.y))
 			draw_circle(bp, maxf(2.0, boulder.z * px_per_unit), Color(0.42, 0.46, 0.52, 0.78))
 
-		# Network connection links between adjacent modules
+		# Network connection links: HV power lines (amber) & service corridors (cyan)
+		var power_cells: Dictionary = {}
 		for cell: Vector2i in simulation.buildings:
-			var b: Dictionary = simulation.buildings[cell]
+			power_cells[cell] = true
+		for cell: Vector2i in simulation.power_lines:
+			power_cells[cell] = true
+		for cell: Vector2i in power_cells:
 			var a_pos := _cell_rect(cell).get_center()
 			for dir in [Vector2i.RIGHT, Vector2i.DOWN]:
 				var nb: Vector2i = cell + dir
-				if simulation.buildings.has(nb):
-					var nb_b: Dictionary = simulation.buildings[nb]
-					var link_ok := bool(b["active"]) and bool(nb_b["active"])
-					var line_col := Color(0.30, 0.84, 0.95, 0.65) if link_ok else Color(0.96, 0.52, 0.24, 0.65)
-					draw_line(a_pos, _cell_rect(nb).get_center(), line_col, 1.8)
+				if not power_cells.has(nb):
+					continue
+				var b_pos := _cell_rect(nb).get_center()
+				var svc_linked: bool = simulation.buildings.has(cell) and simulation.buildings.has(nb) \
+					and simulation.service_connected(cell, nb)
+				var pwr_linked: bool = simulation.power_connected(cell, nb)
+				if svc_linked:
+					var a_b: Dictionary = simulation.buildings[cell]
+					var b_b: Dictionary = simulation.buildings[nb]
+					var link_ok := bool(a_b["active"]) and bool(b_b["active"])
+					var line_col := Color(0.30, 0.84, 0.95, 0.72) if link_ok else Color(0.96, 0.52, 0.24, 0.70)
+					draw_line(a_pos, b_pos, line_col, 2.0)
+				elif pwr_linked:
+					var pwr_col := CapcomTheme.UTIL_POWER * Color(1, 1, 1, 0.80)
+					draw_line(a_pos, b_pos, pwr_col, 1.4)
+
+		# Standalone HV power line pylon blips
+		for cell: Vector2i in simulation.power_lines:
+			if simulation.buildings.has(cell):
+				continue
+			var cr := _cell_rect(cell)
+			var pl: Dictionary = simulation.power_lines[cell]
+			var pl_col := CapcomTheme.UTIL_POWER if bool(pl.get("active", false)) else CapcomTheme.UTIL_POWER.darkened(0.45)
+			draw_circle(cr.get_center(), maxf(1.8, cr.size.x * 0.22), pl_col)
 
 		# Building pips + lander blips + damage beacons
 		var pulse := 0.5 + 0.5 * sin(anim_time)

@@ -304,30 +304,32 @@ func test_upstream_cause_diagnostics_and_isolation() -> void:
 	check("upstream Power shortage" in joined_causes,
 		"Downstream water/oxygen shortages must trace to upstream Power shortage")
 
-	# Daylight damaged solar -> verify cause identifies damaged generator.
+	# Daylight damaged solar (at (0, 1) off the starter 4-Way adapter) -> verify cause identifies damaged generator.
 	sim.day = 1
-	sim.set_building_condition(Vector2i(0, 0), ColonySimulation.CONDITION_DAMAGED)
+	var solar_cell := Vector2i(0, 1)
+	sim.set_building_condition(solar_cell, ColonySimulation.CONDITION_DAMAGED)
 	hab_net = sim.networks[sim.buildings[Vector2i(-1, 0)]["network"]]
 	check("damaged" in " | ".join(hab_net["causes"]).to_lower(),
 		"Damaged generator must be identified as upstream root cause")
-	sim.set_building_condition(Vector2i(0, 0), ColonySimulation.CONDITION_OPERATIONAL)
+	sim.set_building_condition(solar_cell, ColonySimulation.CONDITION_OPERATIONAL)
 	check(sim.safe_crew == 8 and hab_net.has("causes"), "Restored generator restores crew safety")
 
 	# Isolation action: isolate solar array -> disconnects it from network without demolishing.
-	check(sim.set_building_isolated(Vector2i(0, 0), true), "Should isolate solar array")
-	check(not sim.buildings[Vector2i(0, 0)]["active"] and sim.safe_crew == 0,
+	check(sim.set_building_isolated(solar_cell, true), "Should isolate solar array")
+	check(not sim.buildings[solar_cell]["active"] and sim.safe_crew == 0,
 		"Isolated generator must not supply adjacent modules")
-	check("Isolated" in str(sim.buildings[Vector2i(0, 0)]["status_reason"]),
+	check("Isolated" in str(sim.buildings[solar_cell]["status_reason"]),
 		"Isolated module must report isolated status")
-	check(sim.set_building_isolated(Vector2i(0, 0), false), "Should reconnect solar array")
+	check(sim.set_building_isolated(solar_cell, false), "Should reconnect solar array")
 	check(sim.safe_crew == 8, "Reconnecting generator must restore crew safety")
 
 
 func test_simulation_integration_and_serialization() -> void:
 	var sim := ColonySimulation.new()
+	var solar_cell := Vector2i(0, 1)
 	check(sim.set_reserve_policy(UtilityNetwork.RESERVE_POLICY_BALANCED, 0.4),
 		"Should update reserve policy and floor")
-	check(sim.set_building_isolated(Vector2i(0, 0), true), "Should isolate solar for save test")
+	check(sim.set_building_isolated(solar_cell, true), "Should isolate solar for save test")
 	var snap := sim.export_state()
 	var restored := ColonySimulation.new()
 	check(restored.import_state(snap), "Import state must succeed")
@@ -335,6 +337,6 @@ func test_simulation_integration_and_serialization() -> void:
 		"Save/load must preserve reserve policy")
 	check(is_equal_approx(restored.reserve_floor, 0.4),
 		"Save/load must preserve reserve floor")
-	check(bool(restored.buildings[Vector2i(0, 0)]["isolated"]),
+	check(bool(restored.buildings[solar_cell]["isolated"]),
 		"Save/load must preserve building isolation flag")
 	check(restored.safe_crew == 0, "Restored isolated solar must keep network offline")

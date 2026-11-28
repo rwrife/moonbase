@@ -76,33 +76,18 @@ Commit script `.gd.uid` sidecars; ignore `.godot/` and generated build outputs.
 - Signals communicate changed state and explicit notifications. The HUD does
   not independently calculate production or alter authoritative state.
 
-## Layered utility network solver (`UtilityNetwork`)
+## Standardized connectors and layered utility network solver
 
-`scripts/utility_network.gd` evaluates `power`, `water`, `oxygen`, and `heat` as
-distinct connected-component layers over orthogonal neighbor ports:
+Every building declares local `service_ports` and `power_ports` in `BuildingCatalog`, rotated by its integer `facing` (`0..3` in 90° steps around `+Y`). Two orthogonally adjacent cells connect on a layer only when matching ports face each other and neither building is `isolated`. Diagonal placement never connects.
 
-1. **Per-layer topology:** Each layer discovers connected components independently
-   in deterministic sorted `(x, y)` cell order. Buildings may declare supported
-   `layers`, directional `ports`, or an `isolated` flag to disconnect from neighbors.
-2. **Deterministic snapshot fixed-point:** Evaluation starts from a conservative
-   snapshot where only unconditional, operational, non-isolated generators/links
-   are active, then runs a bounded fixed-point loop (`MAX_ITERATIONS = 16`). Each
-   iteration reads only the previous snapshot so dictionary order never affects
-   results. Oscillating dependency cycles are detected by state signature and
-   resolved conservatively to the intersection of the cycle.
-3. **Priority shedding and storage conservation:** Each layer allocates effective
-   generation (after optional transport losses and bottleneck caps) plus available
-   storage discharge strictly by priority tier (`Life Support` -> `Habitats` ->
-   `Production`) and sorted `(x, y)` order. Under `protect_essential`, storage
-   below `reserve_floor` is reserved for life support and habitats. `apply_storage_step`
-   charges from surplus and deducts used discharge once per simulation day without
-   creating resources.
-4. **Cause-chain diagnostics:** Network summaries expose `shortages`, `causes`
-   (tracing downstream water/oxygen/heat failures to upstream power/night/damage),
-   `shed_cells`, per-layer `storage`, and estimated `reserve_days`.
+`ColonySimulation.recalculate()` builds per-layer directional port maps (including elevated `power_lines` as power-only conduits that can coexist on top of `tunnel` tiles as crossings) and delegates evaluation to [`UtilityNetwork`](../scripts/utility_network.gd):
 
-Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and
-interactive isolation controls build on this solver in follow-up PRs.
+1. **Per-layer topology (`power`, `water`, `oxygen`, `heat`):** Each layer discovers connected components independently in deterministic sorted `(x, y)` cell order. `power_networks` track the electrical grid (mated Power Connectors + `power_lines`); `service_networks` (`networks`) track pressurized service corridors (strictly mated Service Connectors, `tunnel` corridors, and `support_hub` 4-way adapters).
+2. **Deterministic snapshot fixed-point:** Evaluation starts from a conservative snapshot where only unconditional, operational, non-isolated generators/links are active, then runs a bounded fixed-point loop (`MAX_ITERATIONS = 16`). Each iteration reads only the previous snapshot so dictionary order never affects results. Oscillating dependency cycles are detected by state signature and resolved conservatively to the intersection of the cycle.
+3. **Priority shedding, storage conservation, and crew access:** Each layer allocates effective generation (after optional transport losses and bottleneck caps) plus available storage discharge strictly by priority tier (`Life Support` -> `Habitats` -> `Production`) and sorted `(x, y)` order. Under `protect_essential`, storage below `reserve_floor` is reserved for life support and habitats. `apply_storage_step` charges from surplus and deducts used discharge once per simulation day without creating resources. Staffed production modules (`lab`, `mine`) additionally require service-corridor access to safe crew (`crew_access`).
+4. **Cause-chain diagnostics:** Network summaries expose `shortages`, `causes` (tracing downstream water/oxygen/heat failures to upstream power/night/damage), `shed_cells`, per-layer `storage`, and estimated `reserve_days`.
+
+Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and interactive isolation controls build on this unified solver in follow-up PRs.
 
 ## Construction and camera
 

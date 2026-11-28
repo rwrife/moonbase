@@ -1,10 +1,12 @@
 class_name ColonyHUD
 extends CanvasLayer
 
-## CAPCOM Arcade Deck + Interactive Overhead Tactical Map HUD coordinator.
+## CAPCOM Arcade Deck + Interactive Overhead Tactical Map HUD coordinator,
+## integrated with standardized Power/Service connectors, rotation, and HV power lines.
 
 signal tool_selected(kind: String)
 signal selection_cleared
+signal rotate_requested
 signal pause_requested
 signal speed_requested(value: int)
 signal restart_requested
@@ -28,6 +30,8 @@ var details_center_button: Button
 var details_demolish_button: Button
 var inspector: Label
 var tool_label: Label
+var facing_label: Label
+var rotate_button: Button
 var pause_button: Button
 var speed_buttons: Dictionary = {}
 var tool_buttons: Dictionary = {}
@@ -207,7 +211,7 @@ func _build_left_column(root: Control) -> void:
 	details_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	details_box.add_child(details_scroll)
 
-	inspector = _label("Click a module to inspect its properties and local utility network.", 12)
+	inspector = _label("Click a module to inspect its properties, ports, power grid, and service corridor.", 12)
 	inspector.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details_scroll.add_child(inspector)
@@ -264,9 +268,12 @@ func _build_deck(root: Control) -> void:
 	build_deck.grow_vertical = Control.GROW_DIRECTION_BEGIN
 	build_deck.tool_selected.connect(func(kind: String): tool_selected.emit(kind))
 	build_deck.tool_hovered.connect(_on_tool_hovered)
+	build_deck.rotate_requested.connect(func(): rotate_requested.emit())
 	root.add_child(build_deck)
 	tool_buttons = build_deck.tool_buttons
 	tool_label = build_deck.mode_label
+	facing_label = build_deck.facing_label
+	rotate_button = build_deck.rotate_button
 
 
 func _build_cursor_hint(root: Control) -> void:
@@ -340,10 +347,10 @@ func _refresh_gauge_deltas() -> void:
 	var is_night := last_simulation != null and last_simulation.is_night()
 	for utility: String in led_gauges:
 		var delta := 0.0
-		if BuildingCatalog.DATA.has(preview_kind):
+		if BuildingCatalog.has_kind(preview_kind):
 			var data := BuildingCatalog.definition(preview_kind)
 			var prod := float(data.get(utility, 0.0))
-			if preview_kind == "solar" and utility == "power" and is_night:
+			if BuildingCatalog.canonical_kind(preview_kind) == "solar" and utility == "power" and is_night:
 				prod = 0.0
 			var use := float(data.get(utility + "_use", 0.0))
 			delta = prod - use
@@ -356,6 +363,10 @@ func set_tool(kind: String) -> void:
 	if kind.is_empty():
 		hide_cursor_hint()
 	_refresh_gauge_deltas()
+
+
+func set_facing_mode(manual_facing: int) -> void:
+	build_deck.set_facing_mode(manual_facing)
 
 
 func toggle_overhead_map() -> void:
@@ -431,11 +442,10 @@ func update_state(simulation: ColonySimulation, paused: bool, speed: int,
 func _net_daily_credits(simulation: ColonySimulation) -> float:
 	var upkeep := 0.0
 	var income := 0.0
-	var crew_safe := simulation.crew > 0 and simulation.safe_crew == simulation.crew
 	for b: Dictionary in simulation.buildings.values():
 		var kind: String = b["kind"]
 		upkeep += float(BuildingCatalog.definition(kind)["upkeep"])
-		if bool(b["active"]) and crew_safe and kind == "mine":
+		if bool(b["active"]) and bool(b.get("crew_access", false)) and kind == "mine":
 			income += 24.0
 	return income - upkeep
 
@@ -461,7 +471,7 @@ func _recommended_next_step(simulation: ColonySimulation) -> String:
 	if not has_reactor and (simulation.is_night() or days_to_night <= 10):
 		return "Next: Build a Fission Reactor before Day 25 night."
 	if not has_lab and simulation.science < 30.0:
-		return "Next: Add a Science Lab (+1 Sci/d)."
+		return "Next: Add a Science Lab (+1 Sci/d) on a service corridor."
 	if not has_mine and simulation.exports < 40.0:
 		return "Next: Add a Regolith Refinery (+24 cr/d)."
 	return "Nominal: Maintain Morale >= 65% through Day 30."
@@ -528,13 +538,18 @@ func _module_outputs(building: Dictionary, data: Dictionary, simulation: ColonyS
 		"mine":
 			outputs.append("+2 exports/day (+24 cr/d)")
 		"landing_pad":
-			outputs.append("+%.0f %s supplies / %.0fd" % [
+			outputs.append("+%.0f %s supplies / %.0f-%.0fd" % [
 				ColonySimulation.SUPPLY_DELIVERY_AMOUNT,
 				ColonySimulation.SUPPLY_DELIVERY_UNIT,
-				ColonySimulation.SUPPLY_DELIVERY_INTERVAL
+				ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MIN,
+				ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MAX
 			])
-		"link":
-			outputs.append("Transfers all utilities")
+		"support_hub":
+			outputs.append("4-way service hub + HV power bus")
+		"tunnel":
+			outputs.append("Service corridor + power bus")
+		"power_line":
+			outputs.append("HV power transmission")
 	return "None" if outputs.is_empty() else ", ".join(outputs)
 
 
@@ -547,14 +562,58 @@ func _module_demands(data: Dictionary) -> String:
 	return "None" if demands.is_empty() else ", ".join(demands)
 
 
+func _port_names(mask: int) -> String:
+	var names: PackedStringArray = []
+	if (mask & BuildingCatalog.BIT_N) != 0:
+		names.append("N")
+	if (mask & BuildingCatalog.BIT_E) != 0:
+		names.append("E")
+	if (mask & BuildingCatalog.BIT_S) != 0:
+		names.append("S")
+	if (mask & BuildingCatalog.BIT_W) != 0:
+		names.append("W")
+	return "none" if names.is_empty() else "/".join(names)
+
+
+func _service_port_mask(kind: String, facing: int) -> int:
+	var mask := 0
+	for dir: Vector2i in BuildingCatalog.world_service_ports(kind, facing):
+		mask |= BuildingCatalog.dir_bit(dir)
+	return mask
+
+
 func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	current_selected = cell
 	if not simulation.buildings.has(cell):
+		if simulation.power_lines.has(cell):
+			details_panel.visible = true
+			details_demolish_button.visible = true
+			details_demolish_button.text = "Demolish Power Line (+25%)"
+			details_title.text = "POWER LINE DETAILS"
+			var pl: Dictionary = simulation.power_lines[cell]
+			var pnet: Dictionary = simulation.power_networks[pl["power_network"]]
+			var p_ok := bool(pnet["powered"])
+			var lines: PackedStringArray = [
+				"Power line #%d" % pl["id"],
+				"Tile %d, %d  /  %s" % [cell.x, cell.y, "ENERGIZED" if pl["active"] else "UNPOWERED"],
+				"Carries high-voltage power only (no crew or pressurized service corridor).",
+				"Connected power sides: %s" % _port_names(int(pl.get("power_mask", 0))),
+				"",
+				"Properties:",
+				"Cost: %d cr  |  Upkeep: 0 cr/d" % int(BuildingCatalog.definition("power_line")["cost"]),
+				"Output: HV power transmission",
+				"Demand: None",
+				"",
+				"HV Power grid: %.0f / %.0f" % [float(pnet["supply"]), float(pnet["demand"])],
+				"Power status: " + ("nominal" if p_ok else "overloaded / unpowered"),
+			]
+			inspector.text = "\n".join(lines)
+			return
 		details_demolish_button.visible = false
 		if not simulation.is_inside(cell):
 			details_panel.visible = false
 			details_title.text = "MODULE DETAILS"
-			inspector.text = "Click a module to inspect its properties and local utility network.\nFrosted ground contains ice."
+			inspector.text = "Click a module to inspect its properties, ports, power grid, and service corridor.\nFrosted ground contains ice."
 			return
 		details_panel.visible = true
 		details_title.text = "TILE DETAILS"
@@ -571,10 +630,14 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 		return
 	details_panel.visible = true
 	details_demolish_button.visible = true
+	details_demolish_button.text = "Demolish Module (+25% refund)"
 	details_title.text = "MODULE DETAILS"
 	var building: Dictionary = simulation.buildings[cell]
 	var data := BuildingCatalog.definition(building["kind"])
-	var network: Dictionary = simulation.networks[building["network"]]
+	var pnet: Dictionary = simulation.power_networks[building["power_network"]]
+	var snet: Dictionary = simulation.service_networks[building["service_network"]]
+	var facing := int(building.get("facing", 0))
+	var avail_service := _service_port_mask(building["kind"], facing)
 	var lines: PackedStringArray = [
 		"%s #%d" % [data["name"], building["id"]],
 		"Tile %d, %d  /  %s" % [cell.x, cell.y, _status_text(building)],
@@ -585,7 +648,14 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 		"Condition: %s" % _condition_label(building),
 		"Output: %s" % _module_outputs(building, data, simulation),
 		"Demand: %s" % _module_demands(data),
+		"Facing: %s  |  Service ports: %s (mated: %s)" % [
+			BuildingCatalog.facing_label(facing),
+			_port_names(avail_service),
+			_port_names(int(building.get("service_mask", 0))),
+		],
 	]
+	if simulation.power_lines.has(cell):
+		lines.append("Overhead HV power line crossing present (demolish removes line first).")
 	if building["kind"] == "landing_pad":
 		var delivery := simulation.delivery_for_cell(cell)
 		if not delivery.is_empty():
@@ -600,15 +670,20 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 				simulation.supplies, ColonySimulation.SUPPLY_DELIVERY_UNIT
 			])
 	lines.append("")
-	lines.append("Local network (supply / demand):")
-	lines.append("Power: %.0f/%.0f   |   Water: %.0f/%.0f" % [
-		network["supply"]["power"], network["demand"]["power"],
-		network["supply"]["water"], network["demand"]["water"]
+	lines.append("Power grid (supply / demand):")
+	lines.append("Power: %.0f/%.0f  (%s)" % [
+		float(pnet["supply"]), float(pnet["demand"]),
+		"nominal" if bool(pnet["powered"]) else "overloaded / unpowered"
 	])
-	lines.append("Oxygen: %.0f/%.0f   |   Heat: %.0f/%.0f" % [
-		network["supply"]["oxygen"], network["demand"]["oxygen"],
-		network["supply"]["heat"], network["demand"]["heat"]
+	lines.append("Service corridor (supply / demand):")
+	lines.append("Water: %.0f/%.0f   |   Oxygen: %.0f/%.0f" % [
+		snet["supply"]["water"], snet["demand"]["water"],
+		snet["supply"]["oxygen"], snet["demand"]["oxygen"]
 	])
-	var shortages: Array[String] = network["shortages"]
-	lines.append("Shortage: " + ("none" if shortages.is_empty() else ", ".join(shortages)))
+	lines.append("Heat: %.0f/%.0f   |   Crew access: %s" % [
+		snet["supply"]["heat"], snet["demand"]["heat"],
+		"YES" if bool(building.get("crew_access", false)) else "NO"
+	])
+	var s_shortages: Array[String] = snet["shortages"]
+	lines.append("Service shortage: " + ("none" if s_shortages.is_empty() else ", ".join(s_shortages)))
 	inspector.text = "\n".join(lines)

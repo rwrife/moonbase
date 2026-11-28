@@ -124,10 +124,20 @@ static func draw_icon(canvas: CanvasItem, kind: String, center: Vector2,
 				var p3 := Vector2(x + r * 0.14, center.y - r * 0.72)
 				canvas.draw_line(p1, p2, color, 2.0, true)
 				canvas.draw_line(p2, p3, color, 2.0, true)
-		"link":
-			canvas.draw_line(center + Vector2(-r * 0.75, 0), center + Vector2(r * 0.75, 0), color, 2.4, true)
-			canvas.draw_circle(center + Vector2(-r * 0.62, 0), r * 0.28, color)
-			canvas.draw_circle(center + Vector2(r * 0.62, 0), r * 0.28, color)
+		"support_hub":
+			canvas.draw_line(center + Vector2(-r * 0.82, 0), center + Vector2(r * 0.82, 0), color, 2.2, true)
+			canvas.draw_line(center + Vector2(0, -r * 0.82), center + Vector2(0, r * 0.82), color, 2.2, true)
+			canvas.draw_circle(center, r * 0.36, color)
+		"tunnel", "link":
+			canvas.draw_line(center + Vector2(-r * 0.78, -r * 0.28), center + Vector2(r * 0.78, -r * 0.28), color, 2.0, true)
+			canvas.draw_line(center + Vector2(-r * 0.78, r * 0.28), center + Vector2(r * 0.78, r * 0.28), color, 2.0, true)
+			canvas.draw_rect(Rect2(center + Vector2(-r * 0.82, -r * 0.42), Vector2(r * 0.28, r * 0.84)), color, true)
+			canvas.draw_rect(Rect2(center + Vector2(r * 0.54, -r * 0.42), Vector2(r * 0.28, r * 0.84)), color, true)
+		"power_line":
+			canvas.draw_line(center + Vector2(-r * 0.36, r * 0.82), center + Vector2(0, -r * 0.82), color, 2.0, true)
+			canvas.draw_line(center + Vector2(r * 0.36, r * 0.82), center + Vector2(0, -r * 0.82), color, 2.0, true)
+			canvas.draw_line(center + Vector2(-r * 0.72, -r * 0.38), center + Vector2(r * 0.72, -r * 0.38), color, 2.0, true)
+			canvas.draw_line(center + Vector2(-r * 0.48, r * 0.14), center + Vector2(r * 0.48, r * 0.14), color, 1.6, true)
 		"habitat":
 			var dome := Rect2(center + Vector2(-r * 0.72, -r * 0.35), Vector2(r * 1.44, r * 0.95))
 			canvas.draw_rect(dome, color, false, 2.0)

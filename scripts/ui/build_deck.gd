@@ -6,16 +6,21 @@ extends PanelContainer
 
 signal tool_selected(kind: String)
 signal tool_hovered(kind: String)
+signal rotate_requested
 
 const CATEGORIES: Array[Array] = [
 	["all", "ALL"],
+	["links", "LINKS"],
 	["power", "POWER"],
 	["life", "LIFE"],
 	["ops", "OPS"],
 ]
 
 const KIND_CATEGORY: Dictionary = {
-	"link": "power",
+	"support_hub": "links",
+	"tunnel": "links",
+	"power_line": "links",
+	"link": "links",
 	"solar": "power",
 	"reactor": "power",
 	"ice": "life",
@@ -27,7 +32,10 @@ const KIND_CATEGORY: Dictionary = {
 }
 
 const SHORT_NAMES: Dictionary = {
-	"link": "Link",
+	"support_hub": "4-Way Hub",
+	"tunnel": "Tunnel",
+	"power_line": "Power Line",
+	"link": "Tunnel",
 	"habitat": "Habitat",
 	"solar": "Solar",
 	"reactor": "Reactor",
@@ -39,7 +47,10 @@ const SHORT_NAMES: Dictionary = {
 }
 
 const IO_BADGES: Dictionary = {
-	"link": "All Utils",
+	"support_hub": "4-Port Hub",
+	"tunnel": "Svc + Pwr",
+	"power_line": "HV Power",
+	"link": "Svc + Pwr",
 	"habitat": "8 Crew",
 	"solar": "+12P Day",
 	"reactor": "+24P +12H",
@@ -53,6 +64,8 @@ const IO_BADGES: Dictionary = {
 var tool_buttons: Dictionary = {}
 var category_buttons: Dictionary = {}
 var mode_label: Label
+var facing_label: Label
+var rotate_button: Button
 var active_category := "all"
 var active_mode := ""
 var cards_row: HBoxContainer
@@ -66,7 +79,7 @@ func _ready() -> void:
 	root_box.add_theme_constant_override("separation", 6)
 	add_child(root_box)
 
-	# Top strip: category tabs + mode status + Inspect/Bulldoze/Demolish
+	# Top strip: category tabs + mode status + Facing/Rotate/Inspect/Bulldoze/Demolish
 	var top_row := HBoxContainer.new()
 	top_row.add_theme_constant_override("separation", 5)
 	root_box.add_child(top_row)
@@ -92,6 +105,21 @@ func _ready() -> void:
 	mode_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	top_row.add_child(mode_label)
 
+	facing_label = Label.new()
+	facing_label.text = "Facing: Auto"
+	facing_label.add_theme_font_size_override("font_size", 11)
+	facing_label.add_theme_color_override("font_color", CapcomTheme.TEXT_MUTED)
+	top_row.add_child(facing_label)
+
+	rotate_button = Button.new()
+	rotate_button.text = "Rotate [R]"
+	rotate_button.tooltip_text = "Rotate module facing 90 deg clockwise [R]"
+	rotate_button.focus_mode = Control.FOCUS_NONE
+	rotate_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(rotate_button, CapcomTheme.ACCENT_CYAN)
+	rotate_button.pressed.connect(func(): rotate_requested.emit())
+	top_row.add_child(rotate_button)
+
 	var inspect_btn := Button.new()
 	inspect_btn.text = "Inspect [Esc]"
 	inspect_btn.focus_mode = Control.FOCUS_NONE
@@ -113,7 +141,7 @@ func _ready() -> void:
 
 	var demolish := Button.new()
 	demolish.text = "Demolish (25%)"
-	demolish.tooltip_text = "Dismantle a module and recover 25% of its construction cost."
+	demolish.tooltip_text = "Dismantle a module or power line and recover 25% of its cost."
 	demolish.toggle_mode = true
 	demolish.focus_mode = Control.FOCUS_NONE
 	demolish.add_theme_font_size_override("font_size", 11)
@@ -124,7 +152,7 @@ func _ready() -> void:
 
 	# Visual building card deck
 	cards_row = HBoxContainer.new()
-	cards_row.add_theme_constant_override("separation", 6)
+	cards_row.add_theme_constant_override("separation", 5)
 	root_box.add_child(cards_row)
 
 	for kind in BuildingCatalog.ORDER:
@@ -144,6 +172,8 @@ func _ready() -> void:
 
 func _cat_accent(cat_id: String) -> Color:
 	match cat_id:
+		"links":
+			return CapcomTheme.ACCENT_CYAN
 		"power":
 			return CapcomTheme.UTIL_POWER
 		"life":
@@ -175,12 +205,21 @@ func set_mode(kind: String) -> void:
 		tool_buttons[key].queue_redraw()
 
 
+func set_facing_mode(manual_facing: int) -> void:
+	if facing_label == null:
+		return
+	if manual_facing < 0:
+		facing_label.text = "Facing: Auto"
+	else:
+		facing_label.text = "Facing: %s" % BuildingCatalog.facing_label(manual_facing)
+
+
 func update_state(simulation: ColonySimulation) -> void:
 	var needed := _compute_needed(simulation)
 	for kind: String in tool_buttons:
 		if kind == "bulldoze":
 			tool_buttons[kind].disabled = simulation.credits < ColonySimulation.BULLDOZE_COST
-		elif BuildingCatalog.DATA.has(kind):
+		elif BuildingCatalog.has_kind(kind):
 			var cost := float(BuildingCatalog.definition(kind)["cost"])
 			var card: BuildCardButton = tool_buttons[kind]
 			card.disabled = simulation.credits < cost
@@ -238,7 +277,7 @@ class BuildCardButton extends Button:
 		text = ""
 		toggle_mode = true
 		focus_mode = Control.FOCUS_NONE
-		custom_minimum_size = Vector2(96, 68)
+		custom_minimum_size = Vector2(86, 68)
 		CapcomTheme.style_button(self, col, 4, 4, 7)
 
 	func set_recommended(value: bool) -> void:
