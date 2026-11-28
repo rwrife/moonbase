@@ -106,7 +106,7 @@ const DATA: Dictionary = {
 		"color": Color(0.86, 0.68, 0.28),
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_S, DIR_E, DIR_W],
-		"description": "Receives +4 t supplies every 6 days per operational pad (1-port terminal; self-powered)."
+		"description": "Receives +4 t supplies every 14-26 days per operational pad (1-port terminal; self-powered)."
 	}
 }
 

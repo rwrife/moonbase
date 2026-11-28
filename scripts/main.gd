@@ -1,6 +1,8 @@
 class_name ColonyGame
 extends Node3D
 
+const SECONDS_PER_DAY := 4.0
+
 var simulation := ColonySimulation.new()
 var site: LunarSite
 var camera_rig: IsometricCamera
@@ -25,6 +27,7 @@ func _ready() -> void:
 	hud = ColonyHUD.new()
 	add_child(hud)
 	hud.tool_selected.connect(select_tool)
+	hud.selection_cleared.connect(clear_selection)
 	hud.rotate_requested.connect(rotate_preview)
 	hud.pause_requested.connect(toggle_pause)
 	hud.speed_requested.connect(set_speed)
@@ -70,10 +73,11 @@ func advance(delta: float) -> void:
 	if paused:
 		return
 	# Ignore long background/suspend gaps instead of fast-forwarding the colony.
-	var elapsed := minf(delta, 0.25) * speed
-	simulation.advance(elapsed)
+	var elapsed_seconds := minf(delta, 0.25) * speed
+	var elapsed_days := elapsed_seconds / SECONDS_PER_DAY
+	simulation.advance(elapsed_days)
 	accumulator = simulation.day_accumulator
-	site.advance_modules(elapsed, simulation)
+	site.advance_modules(elapsed_seconds, simulation)
 	hud.update_delivery_status(simulation, selected)
 
 
@@ -116,12 +120,16 @@ func _unhandled_input(event: InputEvent) -> void:
 	elif event.is_action_pressed("ui_cancel"):
 		if dragging_line:
 			_cancel_line_drag()
+		elif tool.is_empty():
+			clear_selection()
 		else:
 			select_tool("")
 	elif event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_RIGHT and event.pressed:
 			if dragging_line:
 				_cancel_line_drag()
+			elif tool.is_empty():
+				clear_selection()
 			else:
 				select_tool("")
 		elif event.button_index == MOUSE_BUTTON_LEFT:
@@ -163,16 +171,28 @@ func rotate_preview() -> void:
 	hud.set_facing_mode(manual_facing)
 
 
+func _has_selectable_structure(cell: Vector2i) -> bool:
+	return simulation.buildings.has(cell) or simulation.power_lines.has(cell)
+
+
 func activate_cell(cell: Vector2i) -> void:
 	if tool == "demolish":
-		simulation.demolish(cell)
+		if simulation.demolish(cell) and selected == cell and not _has_selectable_structure(cell):
+			clear_selection()
 	elif tool == "bulldoze":
 		simulation.bulldoze(cell)
 	elif not tool.is_empty():
 		simulation.place(tool, cell, manual_facing)
 	else:
 		selected = cell
+		site.set_selection(selected, _has_selectable_structure(selected))
 		hud.inspect(simulation, selected)
+
+
+func clear_selection() -> void:
+	selected = Vector2i(999, 999)
+	site.set_selection(selected, false)
+	hud.inspect(simulation, selected)
 
 
 func select_tool(kind: String) -> void:
@@ -226,4 +246,5 @@ func camera_command(command: String) -> void:
 
 func refresh() -> void:
 	site.synchronize(simulation)
+	site.set_selection(selected, _has_selectable_structure(selected))
 	hud.update_state(simulation, paused, speed, selected)

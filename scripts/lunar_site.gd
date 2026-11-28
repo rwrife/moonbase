@@ -6,6 +6,12 @@ const TERRAIN_SEED := 1972
 const SUN_ROTATION := Vector3(-22.0, -90.0, 0.0)
 const DAY_COLOR := Color(1.0, 0.985, 0.96)
 const DAY_ENERGY := 3.2
+const NIGHT_COLOR := Color(0.55, 0.66, 1.0)
+const NIGHT_ENERGY := 0.22
+const DAY_AMBIENT_COLOR := Color(0.78, 0.78, 0.8)
+const NIGHT_AMBIENT_COLOR := Color(0.45, 0.54, 0.76)
+const DAY_AMBIENT_ENERGY := 0.09
+const NIGHT_AMBIENT_ENERGY := 0.055
 const REGOLITH_SHADER := preload("res://shaders/regolith.gdshader")
 
 var terrain: LunarTerrain
@@ -27,10 +33,15 @@ var preview_ghost: LunarModule
 var preview_ghost_kind := ""
 var preview_ports_root: Node3D
 var path_preview_root: Node3D
+var selection_box: Node3D
 var sun: DirectionalLight3D
+var environment_settings: Environment
 var good_material: StandardMaterial3D
 var bad_material: StandardMaterial3D
 var neutral_material: StandardMaterial3D
+var selection_material: StandardMaterial3D
+var selection_corner_material: StandardMaterial3D
+var selection_fill_material: StandardMaterial3D
 var ghost_good_material: StandardMaterial3D
 var ghost_bad_material: StandardMaterial3D
 var port_service_open_mat: StandardMaterial3D
@@ -62,14 +73,15 @@ func _ready() -> void:
 	settings.background_mode = Environment.BG_COLOR
 	settings.background_color = Color(0.003, 0.004, 0.007)
 	settings.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	settings.ambient_light_color = Color(0.78, 0.78, 0.8)
-	settings.ambient_light_energy = 0.09
+	settings.ambient_light_color = DAY_AMBIENT_COLOR
+	settings.ambient_light_energy = DAY_AMBIENT_ENERGY
 	settings.tonemap_mode = Environment.TONE_MAPPER_ACES
 	settings.tonemap_exposure = 1.05
 	# Airless sky: no fog/haze; a touch of extra contrast keeps the vacuum look crisp.
 	settings.fog_enabled = false
 	settings.adjustment_enabled = true
 	settings.adjustment_contrast = 1.18
+	environment_settings = settings
 	environment.environment = settings
 	add_child(environment)
 	sun = DirectionalLight3D.new()
@@ -103,6 +115,7 @@ func _ready() -> void:
 	path_preview_root.name = "PathPreviewRoot"
 	path_preview_root.visible = false
 	add_child(path_preview_root)
+	_build_selection_box()
 
 
 static func cell_position(cell: Vector2i) -> Vector3:
@@ -442,8 +455,56 @@ func synchronize(simulation: ColonySimulation) -> void:
 		pl_model.set_connections(0, int(pl.get("power_mask", 0)))
 		pl_model.set_active(bool(pl.get("active", false)))
 	sync_landers(simulation)
-	sun.light_energy = 0.22 if simulation.is_night() else DAY_ENERGY
-	sun.light_color = Color(0.55, 0.66, 1.0) if simulation.is_night() else DAY_COLOR
+	sync_lighting(simulation)
+
+
+func _build_selection_box() -> void:
+	selection_material = _material(Color(0.32, 0.9, 1.0, 0.92), true)
+	selection_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	selection_corner_material = _material(Color(0.76, 0.98, 1.0, 1.0), true)
+	selection_fill_material = _material(Color(0.28, 0.85, 1.0, 0.14), true)
+	selection_fill_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	selection_box = Node3D.new()
+	selection_box.name = "SelectionBox"
+	selection_box.visible = false
+	add_child(selection_box)
+	var span := CELL_SIZE * 1.08
+	var half := span * 0.5
+	var rail := 0.09
+	var rail_h := 0.08
+	var inner_span := span - rail * 2.0
+	var fill := _box(selection_box, Vector3(inner_span, 0.02, inner_span),
+		Vector3(0, -0.025, 0), selection_fill_material)
+	fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	for edge in [
+		[Vector3(span, rail_h, rail), Vector3(0, 0, -half + rail * 0.5)],
+		[Vector3(span, rail_h, rail), Vector3(0, 0, half - rail * 0.5)],
+		[Vector3(rail, rail_h, inner_span), Vector3(-half + rail * 0.5, 0, 0)],
+		[Vector3(rail, rail_h, inner_span), Vector3(half - rail * 0.5, 0, 0)],
+	]:
+		var bar := _box(selection_box, edge[0], edge[1], selection_material)
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var corner_len := 0.48
+	var corner_w := 0.13
+	var corner_h := 0.14
+	for sx: float in [-1.0, 1.0]:
+		for sz: float in [-1.0, 1.0]:
+			var cx := sx * (half - corner_len * 0.5)
+			var cz := sz * (half - corner_w * 0.5)
+			var hbar := _box(selection_box, Vector3(corner_len, corner_h, corner_w),
+				Vector3(cx, 0.03, cz), selection_corner_material)
+			hbar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			var vx := sx * (half - corner_w * 0.5)
+			var vz := sz * (half - corner_len * 0.5)
+			var vbar := _box(selection_box, Vector3(corner_w, corner_h, corner_len),
+				Vector3(vx, 0.03, vz), selection_corner_material)
+			vbar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+
+
+func set_selection(cell: Vector2i, enabled: bool) -> void:
+	selection_box.visible = enabled
+	if enabled:
+		selection_box.position = surface_position(cell) + Vector3(0, 0.08, 0)
 
 
 func hide_previews() -> void:
@@ -586,6 +647,19 @@ func sync_landers(simulation: ColonySimulation) -> void:
 		landers[cell].apply_delivery(simulation.delivery_for_cell(cell))
 
 
+func sync_lighting(simulation: ColonySimulation) -> void:
+	var daylight := simulation.daylight_factor()
+	sun.light_energy = lerpf(NIGHT_ENERGY, DAY_ENERGY, daylight)
+	sun.light_color = NIGHT_COLOR.lerp(DAY_COLOR, daylight)
+	if environment_settings != null:
+		environment_settings.ambient_light_energy = lerpf(
+			NIGHT_AMBIENT_ENERGY, DAY_AMBIENT_ENERGY, daylight
+		)
+		environment_settings.ambient_light_color = NIGHT_AMBIENT_COLOR.lerp(
+			DAY_AMBIENT_COLOR, daylight
+		)
+
+
 func advance_modules(delta: float, simulation: ColonySimulation = null) -> void:
 	for model: LunarModule in models.values():
 		model.advance(delta)
@@ -593,3 +667,4 @@ func advance_modules(delta: float, simulation: ColonySimulation = null) -> void:
 		pl_model.advance(delta)
 	if simulation != null:
 		sync_landers(simulation)
+		sync_lighting(simulation)

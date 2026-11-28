@@ -37,6 +37,7 @@ func run() -> void:
 	await process_frame
 	check(game.site.models.size() == 6, "Scene must display starter modules including 4-Way adapter and landing pad")
 	check_module_visuals(game)
+	check_day_night_fade(game)
 	check_connectors_and_power_lines_visuals(game)
 	check_structure_states(game)
 	await check_landing_pad_and_supply_ships(game)
@@ -64,12 +65,33 @@ func run() -> void:
 		"Clicking an occupied cell must not charge or add a duplicate visual")
 	check(game.hud.event_log.text == "This tile is occupied.", "World rejection must reach HUD")
 	game.select_tool("")
+	check(not game.site.selection_box.visible and not game.hud.details_panel.visible,
+		"Ground selection box and details panel must start hidden")
 	game.activate_cell(Vector2i(0, -1))
 	check("Fission reactor" in game.hud.inspector.text, "Selection must inspect local module")
+	check(game.site.selection_box.visible, "Selecting a module must show the ground selection box")
+	var expected_pos := game.site.surface_position(Vector2i(0, -1))
+	check(is_equal_approx(game.site.selection_box.position.x, expected_pos.x)
+		and is_equal_approx(game.site.selection_box.position.z, expected_pos.z)
+		and game.site.selection_box.position.y > expected_pos.y,
+		"Ground selection box must align with the selected module's ground pad")
+	check(game.hud.details_panel.visible and game.hud.details_title.text == "MODULE DETAILS",
+		"Selecting a module must display the module details panel")
+	check("Cost: 600 cr" in game.hud.inspector.text and "Upkeep: 6 cr/d" in game.hud.inspector.text
+		and "+24 power" in game.hud.inspector.text and "Condition: Operational" in game.hud.inspector.text,
+		"Details panel must show module properties and outputs")
+	game.hud.close_details_button.pressed.emit()
+	check(not game.site.selection_box.visible and not game.hud.details_panel.visible,
+		"Closing the details panel must clear selection and hide the ground box")
+	game.activate_cell(Vector2i(0, -1))
+	check(game.site.selection_box.visible and game.hud.details_panel.visible,
+		"Re-selecting a module must restore the ground box and details panel")
 	game.select_tool("demolish")
 	game.activate_cell(Vector2i(0, -1))
 	await process_frame
 	check(game.site.models.size() == 6, "Demolition must remove visual module")
+	check(not game.site.selection_box.visible and not game.hud.details_panel.visible,
+		"Demolishing the selected module must hide the ground selection box and details panel")
 	var pad := Vector2i(4, -4)
 	var rough := game.site.terrain.pad_targets.has(pad)
 	var hidden_before := _visible_rocks(game.site, pad)
@@ -89,6 +111,9 @@ func run() -> void:
 	game.select_tool("")
 	game.activate_cell(blocked)
 	check("Immovable" in game.hud.inspector.text, "Inspector must describe immovable terrain")
+	check(not game.site.selection_box.visible and game.hud.details_panel.visible
+		and game.hud.details_title.text == "TILE DETAILS",
+		"Selecting an empty/blocked tile must hide the module selection box and show tile details")
 	game.toggle_pause()
 	for i in range(8):
 		game.advance(0.25)
@@ -98,14 +123,17 @@ func run() -> void:
 	check(game.speed == 1, "HUD must select 1x speed")
 	for i in range(4):
 		game.advance(0.25)
-	check(game.simulation.day == 2, "1x must tick once per second")
+	check(game.simulation.day == 1, "1x clock must move slower than one day per second")
+	for i in range(12):
+		game.advance(0.25)
+	check(game.simulation.day == 2, "1x must tick once every SECONDS_PER_DAY seconds")
 	game.hud.speed_buttons[4].pressed.emit()
 	check(game.speed == 4, "HUD must select 4x speed")
 	for i in range(4):
 		game.advance(0.25)
-	check(game.simulation.day == 6, "4x must tick four times per second")
+	check(game.simulation.day == 3, "4x must tick four times faster than 1x")
 	game.advance(60)
-	check(game.simulation.day == 7, "Background gaps must not fast-forward the colony")
+	check(game.simulation.day == 3, "Background gaps must not fast-forward the colony")
 	game.restart()
 	check(not game.site.terrain.pad_targets.has(pad) and _visible_rocks(game.site, pad) == hidden_before,
 		"Restart must restore undisturbed regolith and rocks")
@@ -150,7 +178,7 @@ func run() -> void:
 	game.queue_free()
 	await process_frame
 	if failures == 0:
-		print("PASS: scene, HUD, connectors, power lines, construction, clock, restart, states, supply landings and camera integration")
+		print("PASS: scene, HUD, connectors, power lines, selection panel, twilight, construction, clock, restart, states, supply landings and camera integration")
 	quit(1 if failures else 0)
 
 
@@ -244,7 +272,8 @@ func check_module_visuals(game: ColonyGame) -> void:
 	var before := ice.operating_time
 	game.advance(0.1)
 	check(is_equal_approx(ice.operating_time - before, 0.4), "Animation must follow game speed")
-	game.simulation.day = 21
+	game.simulation.day = ColonySimulation.DAYLIGHT_DAYS + 1
+	game.simulation.day_accumulator = 0.0
 	game.simulation.recalculate()
 	game.refresh()
 	var night_tracking := solar.mechanism.rotation.x
@@ -277,6 +306,49 @@ func check_module_visuals(game: ColonyGame) -> void:
 			"Detailed hardware must fit its construction cell: " + str(model.get_meta("kind")))
 		check(bounds.size.y >= 1.7,
 			"Starter and reactor silhouettes must be substantial: " + str(model.get_meta("kind")))
+	game.restart()
+
+
+func check_day_night_fade(game: ColonyGame) -> void:
+	game.restart()
+	check(is_equal_approx(game.site.sun.light_energy, LunarSite.DAY_ENERGY),
+		"New game must start with full daylight energy")
+	game.simulation.day = ColonySimulation.DAYLIGHT_DAYS - 1
+	game.simulation.day_accumulator = 0.5
+	game.refresh()
+	var prev_energy := game.site.sun.light_energy
+	check(is_equal_approx(prev_energy, LunarSite.DAY_ENERGY),
+		"Dusk start must still be at full daylight energy")
+	var saw_intermediate := false
+	for i in range(24):
+		game.advance(0.25)
+		var energy := game.site.sun.light_energy
+		check(energy <= prev_energy + 0.0001, "Dusk lighting must fade monotonically downward")
+		if energy < LunarSite.DAY_ENERGY - 0.1 and energy > LunarSite.NIGHT_ENERGY + 0.1:
+			saw_intermediate = true
+		prev_energy = energy
+	check(saw_intermediate, "Dusk transition must pass through intermediate faded lighting")
+	check(is_equal_approx(game.site.sun.light_energy, LunarSite.NIGHT_ENERGY),
+		"Dusk transition must settle at night lighting energy")
+	game.simulation.day = ColonySimulation.CYCLE_DAYS
+	game.simulation.day_accumulator = 0.25
+	game.refresh()
+	var mid_dawn_energy := game.site.sun.light_energy
+	check(mid_dawn_energy > LunarSite.NIGHT_ENERGY + 0.1 and mid_dawn_energy < LunarSite.DAY_ENERGY - 0.1,
+		"Dawn midpoint must render intermediate lighting")
+	game.toggle_pause()
+	game.advance(0.25)
+	check(is_equal_approx(game.site.sun.light_energy, mid_dawn_energy),
+		"Pause must freeze day/night lighting transition")
+	game.toggle_pause()
+	prev_energy = game.site.sun.light_energy
+	for i in range(12):
+		game.advance(0.25)
+		var energy := game.site.sun.light_energy
+		check(energy >= prev_energy - 0.0001, "Dawn lighting must fade monotonically upward")
+		prev_energy = energy
+	check(is_equal_approx(game.site.sun.light_energy, LunarSite.DAY_ENERGY),
+		"Dawn transition must settle back at full daylight energy")
 	game.restart()
 
 
@@ -399,12 +471,12 @@ func check_landing_pad_and_supply_ships(game: ColonyGame) -> void:
 	game.toggle_pause()
 
 	var y_start := lander.craft.position.y
-	for i in range(6):
+	for i in range(24):
 		game.advance(0.25)
 	check(lander.craft.position.y < y_start, "Supply ship must visibly descend toward the pad")
 	check(game.simulation.supplies == 0.0, "No supply may be credited while ship is still descending")
 
-	for i in range(4):
+	for i in range(16):
 		game.advance(0.20)
 	check(is_equal_approx(game.simulation.supplies, ColonySimulation.SUPPLY_DELIVERY_AMOUNT),
 		"Completed landing must credit one supply shipment")
