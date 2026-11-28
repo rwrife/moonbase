@@ -25,7 +25,8 @@ scenes/main.tscn                 # Composition entry point
 scripts/
   main.gd                       # Fixed clock, commands and component wiring
   building_catalog.gd           # Building definitions
-  colony_simulation.gd          # State, validation, networks, deliveries, economy, charter and state export/import
+  colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
+  utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   lunar_site.gd                 # Visual world: terrain meshes, rocks, boulders, modules, landers, lighting
   lunar_module.gd               # Spacecraft-style procedural hardware and shared build/damage/repair/active states
   supply_lander.gd              # Original SELENE supply lander driven by authoritative delivery state
@@ -75,20 +76,18 @@ Commit script `.gd.uid` sidecars; ignore `.godot/` and generated build outputs.
 - Signals communicate changed state and explicit notifications. The HUD does
   not independently calculate production or alter authoritative state.
 
-## Standardized Power and Service networks (Phase 1A)
+## Standardized connectors and layered utility network solver
 
-Every building declares local `service_ports` and `power_ports` in `BuildingCatalog`, rotated by its integer `facing` (`0..3` in 90° steps around `+Y`). Two orthogonally adjacent cells connect only when matching ports face each other. Diagonal placement never connects.
+Every building declares local `service_ports` and `power_ports` in `BuildingCatalog`, rotated by its integer `facing` (`0..3` in 90° steps around `+Y`). Two orthogonally adjacent cells connect on a layer only when matching ports face each other and neither building is `isolated`. Diagonal placement never connects.
 
-`ColonySimulation.recalculate()` evaluates two deterministic snapshot-based graphs:
+`ColonySimulation.recalculate()` builds per-layer directional port maps (including elevated `power_lines` as power-only conduits that can coexist on top of `tunnel` tiles as crossings) and delegates evaluation to [`UtilityNetwork`](../scripts/utility_network.gd):
 
-1. **Power networks (`power_networks`):** traverse mated `power_ports` (including power pass-through across mated Service Connectors) and elevated `power_lines` tiles (which can coexist on top of `tunnel` tiles as crossings). Sum operational power supply (accounting for lunar night) against power demand; overloaded electrical components shut consumers down together.
-2. **Service networks (`service_networks`):** traverse strictly mated `service_ports`, `tunnel` corridors, and `support_hub` 4-way adapters (`power_lines` never carry Service). Within each service component:
-   - Evaluate powered ice extraction, then compare water supply with demand.
-   - Evaluate powered, watered life support; reactors in the service component also contribute heat.
-   - Check habitat power, water, oxygen, and heat requirements to compute local `safe_crew`.
-   - Permit crew-requiring production (`lab`, `mine`) only when powered AND sharing a service corridor with safe crew.
+1. **Per-layer topology (`power`, `water`, `oxygen`, `heat`):** Each layer discovers connected components independently in deterministic sorted `(x, y)` cell order. `power_networks` track the electrical grid (mated Power Connectors + `power_lines`); `service_networks` (`networks`) track pressurized service corridors (strictly mated Service Connectors, `tunnel` corridors, and `support_hub` 4-way adapters).
+2. **Deterministic snapshot fixed-point:** Evaluation starts from a conservative snapshot where only unconditional, operational, non-isolated generators/links are active, then runs a bounded fixed-point loop (`MAX_ITERATIONS = 16`). Each iteration reads only the previous snapshot so dictionary order never affects results. Oscillating dependency cycles are detected by state signature and resolved conservatively to the intersection of the cycle.
+3. **Priority shedding, storage conservation, and crew access:** Each layer allocates effective generation (after optional transport losses and bottleneck caps) plus available storage discharge strictly by priority tier (`Life Support` -> `Habitats` -> `Production`) and sorted `(x, y)` order. Under `protect_essential`, storage below `reserve_floor` is reserved for life support and habitats. `apply_storage_step` charges from surplus and deducts used discharge once per simulation day without creating resources. Staffed production modules (`lab`, `mine`) additionally require service-corridor access to safe crew (`crew_access`).
+4. **Cause-chain diagnostics:** Network summaries expose `shortages`, `causes` (tracing downstream water/oxygen/heat failures to upstream power/night/damage), `shed_cells`, per-layer `storage`, and estimated `reserve_days`.
 
-Disconnected components cannot share supply, even when colony-wide totals show a surplus. Storage tanks, batteries, line capacities, and load-priority shedding build on these two graphs in `#6`.
+Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and interactive isolation controls build on this unified solver in follow-up PRs.
 
 ## Construction and camera
 

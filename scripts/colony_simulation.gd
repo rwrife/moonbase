@@ -50,6 +50,9 @@ var power_networks: Array[Dictionary] = []
 var service_networks: Array[Dictionary] = []
 ## Convenience alias matching service_networks for HUD/test compatibility.
 var networks: Array[Dictionary] = []
+var last_network_evaluation: Dictionary = {}
+var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
+var reserve_floor := 0.25
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -86,6 +89,8 @@ func reset() -> void:
 	exports = 0.0
 	next_id = 1
 	charter_complete = false
+	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
+	reserve_floor = 0.25
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -121,6 +126,9 @@ func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = tru
 		"build_progress": 1.0,
 		"condition": CONDITION_OPERATIONAL,
 		"repair_progress": 1.0,
+		"isolated": false,
+		"status_reason": "Operational",
+		"stored": {},
 	}
 	graded[cell] = true
 	next_id += 1
@@ -205,6 +213,27 @@ func set_building_condition(cell: Vector2i, condition: String,
 	return true
 
 
+func set_building_isolated(cell: Vector2i, isolated: bool) -> bool:
+	if not buildings.has(cell):
+		return false
+	buildings[cell]["isolated"] = isolated
+	_sync_delivery_for_pad_state(cell)
+	recalculate()
+	changed.emit()
+	return true
+
+
+func set_reserve_policy(policy: String, floor_ratio: float = -1.0) -> bool:
+	if not (policy in UtilityNetwork.VALID_RESERVE_POLICIES):
+		return false
+	reserve_policy = policy
+	if floor_ratio >= 0.0:
+		reserve_floor = clampf(floor_ratio, 0.0, 1.0)
+	recalculate()
+	changed.emit()
+	return true
+
+
 func _sync_delivery_for_pad_state(cell: Vector2i) -> void:
 	if not buildings.has(cell):
 		return
@@ -257,6 +286,8 @@ func has_service_port_toward(cell: Vector2i, direction: Vector2i) -> bool:
 	if not buildings.has(cell):
 		return false
 	var b: Dictionary = buildings[cell]
+	if bool(b.get("isolated", false)):
+		return false
 	var ports := BuildingCatalog.world_service_ports(str(b["kind"]), int(b.get("facing", 0)))
 	return direction in ports
 
@@ -272,6 +303,8 @@ func has_power_port_toward(cell: Vector2i, direction: Vector2i) -> bool:
 	if not buildings.has(cell):
 		return false
 	var b: Dictionary = buildings[cell]
+	if bool(b.get("isolated", false)):
+		return false
 	var ports := BuildingCatalog.world_power_ports(str(b["kind"]), int(b.get("facing", 0)))
 	return direction in ports
 
@@ -598,44 +631,94 @@ func recalculate() -> void:
 	safe_crew = 0
 	_refresh_connection_masks()
 
-	# Pass 1: Electrical networks (mated Power Connectors + Power Lines).
-	var power_visited: Dictionary = {}
-	var power_nodes: Array[Vector2i] = []
+	# Build per-layer directional port nodes for UtilityNetwork (buildings + standalone power_lines).
+	var solver_nodes: Dictionary = {}
 	for cell: Vector2i in buildings:
-		power_nodes.append(cell)
+		var b: Dictionary = buildings[cell]
+		var kind: String = str(b["kind"])
+		var facing := int(b.get("facing", 0))
+		var s_ports := BuildingCatalog.world_service_ports(kind, facing)
+		var p_ports := BuildingCatalog.ALL_DIRS if power_lines.has(cell) else BuildingCatalog.world_power_ports(kind, facing)
+		var node := b.duplicate(false)
+		node["ports"] = {
+			"power": p_ports,
+			"water": s_ports,
+			"oxygen": s_ports,
+			"heat": s_ports,
+		}
+		solver_nodes[cell] = node
 	for cell: Vector2i in power_lines:
-		if not buildings.has(cell):
-			power_nodes.append(cell)
-	for origin in power_nodes:
-		if power_visited.has(origin):
+		if solver_nodes.has(cell):
 			continue
-		var queue: Array[Vector2i] = [origin]
-		var cells: Array[Vector2i] = []
-		power_visited[origin] = true
-		var cursor := 0
-		while cursor < queue.size():
-			var cell := queue[cursor]
-			cursor += 1
-			cells.append(cell)
-			for direction in BuildingCatalog.ALL_DIRS:
-				var neighbor := cell + direction
-				if (buildings.has(neighbor) or power_lines.has(neighbor)) and not power_visited.has(neighbor):
-					if power_connected(cell, neighbor):
-						power_visited[neighbor] = true
-						queue.append(neighbor)
-		var p_net := _evaluate_power_network(cells)
-		var p_index := power_networks.size()
-		power_networks.append(p_net)
+		var pl: Dictionary = power_lines[cell]
+		solver_nodes[cell] = {
+			"id": int(pl["id"]),
+			"kind": "power_line",
+			"build_progress": 1.0,
+			"condition": CONDITION_OPERATIONAL,
+			"repair_progress": 1.0,
+			"isolated": false,
+			"layers": ["power"],
+			"ports": {"power": BuildingCatalog.ALL_DIRS},
+			"stored": {},
+		}
+
+	last_network_evaluation = UtilityNetwork.evaluate(
+		solver_nodes, is_night(), BuildingCatalog.DATA, reserve_policy, reserve_floor
+	)
+	var layer_graph: Dictionary = last_network_evaluation["layer_graph"]
+	var layer_results: Dictionary = last_network_evaluation["layer_results"]
+	var active_map: Dictionary = last_network_evaluation["active"]
+	var reasons: Dictionary = last_network_evaluation["status_reasons"]
+	var eval_networks: Array = last_network_evaluation["networks"]
+	var union_cell_to_net: Dictionary = last_network_evaluation["cell_to_network"]
+
+	# Pass 1: Electrical networks (from UtilityNetwork power layer).
+	var p_components: Array = layer_graph["power"]["components"]
+	var p_results: Array = layer_results["power"]
+	for p_index in range(p_components.size()):
+		var p_comp: Dictionary = p_components[p_index]
+		var p_eval: Dictionary = p_results[p_index]
+		var cells: Array[Vector2i] = p_comp["cells"]
+		var p_supply := float(p_eval["supply"])
+		var p_demand := float(p_eval["demand"])
+		var p_shed: Array = p_eval["shed"]
+		var p_powered: bool = (p_supply + UtilityNetwork.EPSILON >= p_demand) and p_shed.is_empty()
+		power_networks.append({
+			"cells": cells,
+			"supply": p_supply,
+			"demand": p_demand,
+			"powered": p_powered,
+			"shed_cells": p_shed,
+		})
 		for cell in cells:
 			if buildings.has(cell):
-				buildings[cell]["power_network"] = p_index
+				var b: Dictionary = buildings[cell]
+				b["power_network"] = p_index
+				if not is_building_operational(b) or bool(b.get("isolated", false)):
+					b["powered"] = false
+				else:
+					var kind := str(b["kind"])
+					var data := BuildingCatalog.definition(kind)
+					if kind == "solar":
+						b["powered"] = not is_night()
+					elif float(data.get("power_use", 0.0)) > UtilityNetwork.EPSILON:
+						b["powered"] = bool(p_eval["served"].get(cell, false))
+					else:
+						b["powered"] = true
 			if power_lines.has(cell):
 				power_lines[cell]["power_network"] = p_index
-				power_lines[cell]["active"] = bool(p_net["powered"]) and float(p_net["supply"]) > 0.0
+				power_lines[cell]["active"] = p_supply > UtilityNetwork.EPSILON
 
 	# Pass 2: Service networks (mated Service Connectors: humans, water, oxygen, heat, resources).
+	var sorted_building_cells: Array[Vector2i] = []
+	for cell: Vector2i in buildings:
+		sorted_building_cells.append(cell)
+	sorted_building_cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
 	var service_visited: Dictionary = {}
-	for origin: Vector2i in buildings:
+	for origin in sorted_building_cells:
 		if service_visited.has(origin):
 			continue
 		var queue: Array[Vector2i] = [origin]
@@ -652,7 +735,12 @@ func recalculate() -> void:
 					if service_connected(cell, neighbor):
 						service_visited[neighbor] = true
 						queue.append(neighbor)
-		var s_net := _evaluate_service_network(cells)
+		cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+			return a.x < b.x if a.x != b.x else a.y < b.y
+		)
+		var s_net := _build_service_network_summary(
+			cells, layer_graph, layer_results, active_map, reasons, eval_networks, union_cell_to_net
+		)
 		var s_index := service_networks.size()
 		service_networks.append(s_net)
 		for cell in cells:
@@ -661,147 +749,125 @@ func recalculate() -> void:
 	networks = service_networks
 
 
-func _evaluate_power_network(cells: Array[Vector2i]) -> Dictionary:
-	var supply := 0.0
-	var demand := 0.0
-	for cell in cells:
-		if not buildings.has(cell):
-			continue
-		var building: Dictionary = buildings[cell]
-		if not is_building_operational(building):
-			continue
-		var kind: String = building["kind"]
-		var data := BuildingCatalog.definition(kind)
-		if kind != "solar" or not is_night():
-			supply += float(data.get("power", 0))
-		demand += float(data.get("power_use", 0))
-	var powered: bool = supply >= demand
-	for cell in cells:
-		if not buildings.has(cell):
-			continue
-		var building: Dictionary = buildings[cell]
-		if not is_building_operational(building):
-			building["powered"] = false
-			continue
-		var kind: String = building["kind"]
-		match kind:
-			"support_hub", "tunnel", "reactor", "landing_pad":
-				building["powered"] = true
-			"solar":
-				building["powered"] = not is_night()
-			_:
-				building["powered"] = powered
-	return {
-		"cells": cells,
-		"supply": supply,
-		"demand": demand,
-		"powered": powered,
-	}
-
-
-func _evaluate_service_network(cells: Array[Vector2i]) -> Dictionary:
-	var supply := {"power": 0.0, "water": 0.0, "oxygen": 0.0, "heat": 0.0}
-	var demand := {"power": 0.0, "water": 0.0, "oxygen": 0.0, "heat": 0.0}
-	var seen_power_nets: Dictionary = {}
-	var any_unpowered := false
-	for cell in cells:
-		var building: Dictionary = buildings[cell]
-		var p_idx := int(building.get("power_network", -1))
-		if p_idx >= 0 and not seen_power_nets.has(p_idx):
-			seen_power_nets[p_idx] = true
-			supply["power"] += float(power_networks[p_idx]["supply"])
-			demand["power"] += float(power_networks[p_idx]["demand"])
-		if not is_building_operational(building):
-			continue
-		var kind: String = building["kind"]
-		var data := BuildingCatalog.definition(kind)
-		for utility in ["water", "oxygen", "heat"]:
-			demand[utility] += float(data.get(utility + "_use", 0))
-		if kind == "habitat":
-			crew += 8
-		if float(data.get("power_use", 0)) > 0.0 and not bool(building["powered"]):
-			any_unpowered = true
-
-	# Water generation from powered ice extractors in this service corridor network.
-	for cell in cells:
-		var building: Dictionary = buildings[cell]
-		if not is_building_operational(building):
-			continue
-		if building["kind"] == "ice" and bool(building["powered"]):
-			supply["water"] += float(BuildingCatalog.definition("ice")["water"])
-	var watered: bool = supply["water"] >= demand["water"]
-
-	# Oxygen & heat generation in this service corridor network.
-	for cell in cells:
-		var building: Dictionary = buildings[cell]
-		if not is_building_operational(building):
-			continue
-		var kind: String = building["kind"]
-		var data := BuildingCatalog.definition(kind)
-		if kind == "reactor" or (kind == "oxygen" and bool(building["powered"]) and watered):
-			supply["heat"] += float(data.get("heat", 0))
-			supply["oxygen"] += float(data.get("oxygen", 0))
-
-	var service_supported: bool = (
-		watered
-		and supply["oxygen"] >= demand["oxygen"]
-		and supply["heat"] >= demand["heat"]
-	)
-
-	# First activate infrastructure, generators, extractors, life support, and habitats.
+func _build_service_network_summary(
+		cells: Array[Vector2i],
+		layer_graph: Dictionary,
+		layer_results: Dictionary,
+		active_map: Dictionary,
+		reasons: Dictionary,
+		eval_networks: Array,
+		union_cell_to_net: Dictionary
+) -> Dictionary:
 	var local_safe_crew := 0
 	for cell in cells:
 		var building: Dictionary = buildings[cell]
-		if not is_building_operational(building):
-			building["active"] = false
-			continue
-		var kind: String = building["kind"]
-		var powered := bool(building["powered"])
-		var active := powered
-		match kind:
-			"support_hub", "tunnel", "reactor", "landing_pad":
-				active = true
-			"solar":
-				active = not is_night()
-			"ice":
-				active = powered
-			"oxygen":
-				active = powered and watered
-			"habitat":
-				active = powered and service_supported
-				if active:
-					local_safe_crew += 8
-					safe_crew += 8
-		building["active"] = active
+		var is_active := bool(active_map.get(cell, false))
+		building["active"] = is_active
+		building["status_reason"] = str(reasons.get(cell, "Operational" if is_active else "Offline"))
+		if building["kind"] == "habitat" and is_building_operational(building) and not bool(building.get("isolated", false)):
+			crew += 8
+			if is_active:
+				local_safe_crew += 8
+				safe_crew += 8
 
-	# Staffed production modules (lab, mine) require power AND service-corridor access to safe crew.
 	var missing_crew_access := false
 	for cell in cells:
 		var building: Dictionary = buildings[cell]
-		if not is_building_operational(building):
+		building["crew_access"] = local_safe_crew > 0
+		if not is_building_operational(building) or bool(building.get("isolated", false)):
 			continue
 		var data := BuildingCatalog.definition(str(building["kind"]))
-		if bool(data.get("requires_crew_access", false)):
-			var has_access := local_safe_crew > 0
-			building["active"] = bool(building["powered"]) and has_access
-			if not has_access:
-				missing_crew_access = true
+		if bool(data.get("requires_crew_access", false)) and local_safe_crew <= 0:
+			building["active"] = false
+			building["status_reason"] = "No crew access (connect service corridor to habitat)"
+			missing_crew_access = true
 
+	var supply := {"power": 0.0, "water": 0.0, "oxygen": 0.0, "heat": 0.0}
+	var demand := {"power": 0.0, "water": 0.0, "oxygen": 0.0, "heat": 0.0}
+	var storage := {}
+	var reserve_days := {}
+	var layers_summary := {}
 	var shortages: Array[String] = []
-	if any_unpowered or supply["power"] < demand["power"]:
-		shortages.append("Power")
-	for utility in ["water", "oxygen", "heat"]:
-		if supply[utility] < demand[utility]:
-			shortages.append(utility.capitalize())
+	var shed_seen: Dictionary = {}
+	var shed_cells: Array[Vector2i] = []
+
+	for layer in UtilityNetwork.LAYERS:
+		var comp_ids: Dictionary = {}
+		for cell in cells:
+			if layer_graph[layer]["cell_to_component"].has(cell):
+				comp_ids[int(layer_graph[layer]["cell_to_component"][cell])] = true
+		var stored_sum := 0.0
+		var cap_sum := 0.0
+		var net_flow_sum := 0.0
+		var discharge_sum := 0.0
+		var layer_short := false
+		var min_reserve := -1.0
+		for comp_id: int in comp_ids:
+			var comp_eval: Dictionary = layer_results[layer][comp_id]
+			supply[layer] += float(comp_eval["supply"])
+			demand[layer] += float(comp_eval["demand"])
+			stored_sum += float(comp_eval["storage_stored"])
+			cap_sum += float(comp_eval["storage_capacity"])
+			net_flow_sum += float(comp_eval["net_flow"])
+			discharge_sum += float(comp_eval["discharge_used"])
+			var comp_shed: Array = comp_eval["shed"]
+			if not comp_shed.is_empty() or float(comp_eval["supply"]) + UtilityNetwork.EPSILON < float(comp_eval["demand"]):
+				layer_short = true
+			for sc: Vector2i in comp_shed:
+				if sc in cells and not shed_seen.has(sc):
+					shed_seen[sc] = true
+					shed_cells.append(sc)
+			var rd := float(comp_eval["reserve_days"])
+			if rd >= 0.0:
+				min_reserve = rd if min_reserve < 0.0 else minf(min_reserve, rd)
+		if layer_short:
+			shortages.append(layer.capitalize())
+		storage[layer] = {
+			"stored": stored_sum,
+			"capacity": cap_sum,
+			"net_flow": net_flow_sum,
+			"discharge_used": discharge_sum,
+		}
+		reserve_days[layer] = min_reserve
+		layers_summary[layer] = {
+			"supply": supply[layer],
+			"demand": demand[layer],
+			"shortage": layer_short,
+			"reserve_days": min_reserve,
+			"component_count": comp_ids.size(),
+		}
+
 	if missing_crew_access:
 		shortages.append("Crew access")
+	shed_cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
+	var causes: Array[String] = []
+	var seen_union: Dictionary = {}
+	for cell in cells:
+		if union_cell_to_net.has(cell):
+			var u_idx := int(union_cell_to_net[cell])
+			if not seen_union.has(u_idx):
+				seen_union[u_idx] = true
+				for cause: String in eval_networks[u_idx].get("causes", []):
+					if not (cause in causes):
+						causes.append(cause)
+	if missing_crew_access:
+		causes.append("Crew access required: connect service corridor to an active habitat.")
 	return {
 		"cells": cells,
 		"supply": supply,
 		"demand": demand,
-		"supported": (not any_unpowered) and service_supported,
+		"supported": shortages.is_empty(),
 		"safe_crew": local_safe_crew,
 		"shortages": shortages,
+		"storage": storage,
+		"reserve_days": reserve_days,
+		"layers": layers_summary,
+		"shed_cells": shed_cells,
+		"causes": causes,
+		"iterations": int(last_network_evaluation.get("iterations", 0)),
+		"converged": bool(last_network_evaluation.get("converged", true)),
 	}
 
 
@@ -988,6 +1054,8 @@ func tick() -> void:
 func _tick_day() -> void:
 	day += 1
 	recalculate()
+	if UtilityNetwork.apply_storage_step(buildings, last_network_evaluation, 1.0, BuildingCatalog.DATA):
+		recalculate()
 	var upkeep := 0.0
 	var crew_safe := crew > 0 and safe_crew == crew
 	for cell: Vector2i in buildings:
@@ -1052,6 +1120,8 @@ func export_state() -> Dictionary:
 			"build_progress": float(b.get("build_progress", 1.0)),
 			"condition": str(b.get("condition", CONDITION_OPERATIONAL)),
 			"repair_progress": float(b.get("repair_progress", 1.0)),
+			"isolated": bool(b.get("isolated", false)),
+			"stored": (b.get("stored", {}) as Dictionary).duplicate(true),
 		})
 	var power_line_list: Array = []
 	for cell: Vector2i in power_lines:
@@ -1087,6 +1157,8 @@ func export_state() -> Dictionary:
 		"charter_complete": charter_complete,
 		"last_report": last_report,
 		"next_id": next_id,
+		"reserve_policy": reserve_policy,
+		"reserve_floor": reserve_floor,
 		"graded": graded_list,
 		"buildings": building_list,
 		"power_lines": power_line_list,
@@ -1113,6 +1185,12 @@ func import_state(state: Dictionary) -> bool:
 	charter_complete = bool(state.get("charter_complete", false))
 	last_report = str(state.get("last_report", ""))
 	next_id = int(state.get("next_id", 1))
+	var raw_policy := str(state.get("reserve_policy", UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL))
+	reserve_policy = (
+		raw_policy if raw_policy in UtilityNetwork.VALID_RESERVE_POLICIES
+		else UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
+	)
+	reserve_floor = clampf(float(state.get("reserve_floor", 0.25)), 0.0, 1.0)
 	for raw_cell: Array in state.get("graded", []):
 		graded[Vector2i(int(raw_cell[0]), int(raw_cell[1]))] = true
 	for raw_b: Dictionary in state.get("buildings", []):
@@ -1141,6 +1219,9 @@ func import_state(state: Dictionary) -> bool:
 			"build_progress": clampf(float(raw_b.get("build_progress", 1.0)), 0.0, 1.0),
 			"condition": condition,
 			"repair_progress": clampf(float(raw_b.get("repair_progress", 1.0)), 0.0, 1.0),
+			"isolated": bool(raw_b.get("isolated", false)),
+			"status_reason": "Operational",
+			"stored": (raw_b.get("stored", {}) as Dictionary).duplicate(true) if raw_b.get("stored") is Dictionary else {},
 		}
 		graded[cell] = true
 		next_id = maxi(next_id, int(raw_b["id"]) + 1)
