@@ -1,0 +1,75 @@
+name: Deploy Web build to GitHub Pages
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GODOT_VERSION: 4.7.2
+      GODOT_BIN_SHA512: 9aa00f7a605200940bce3027a567b782f49bd8e940dd06ae9e987bd65aee1b1467edd56ed84fcdcbdd44354bf613bdbb4e5d2913e925850368e150c59ed54c65
+      GODOT_TPL_SHA512: ca4d71c4d7b81dfc15d1a98baa07534aa95b03fdda78a0075b06672e1648d2e5f40980c9adc28d23e1b92e732ee7bf3461997aa804af74ec2fcd7a93ccb84079
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+
+      - name: Configure Pages
+        uses: actions/configure-pages@v5
+
+      - name: Install pinned Godot and Web export template
+        run: |
+          set -euo pipefail
+          curl --fail --location --retry 2 --output /tmp/godot.zip \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_linux.x86_64.zip"
+          echo "${GODOT_BIN_SHA512}  /tmp/godot.zip" | sha512sum --check --status
+          unzip -q /tmp/godot.zip -d /tmp/godot
+          rm -f /tmp/godot.zip
+
+          tpl_dir="${HOME}/.local/share/godot/export_templates/${GODOT_VERSION}.stable"
+          mkdir -p "${tpl_dir}"
+          curl --fail --location --retry 2 --output /tmp/export_templates.tpz \
+            "https://github.com/godotengine/godot/releases/download/${GODOT_VERSION}-stable/Godot_v${GODOT_VERSION}-stable_export_templates.tpz"
+          echo "${GODOT_TPL_SHA512}  /tmp/export_templates.tpz" | sha512sum --check --status
+          unzip -q -j /tmp/export_templates.tpz "templates/web_*" -d "${tpl_dir}"
+          rm -f /tmp/export_templates.tpz
+
+      - name: Export Web build
+        run: |
+          set -euo pipefail
+          engine="/tmp/godot/Godot_v${GODOT_VERSION}-stable_linux.x86_64"
+          mkdir -p build/web
+          "$engine" --headless --path . --editor --import 2>&1 | tee /tmp/import.log
+          if grep -E 'SCRIPT ERROR|ERROR:' /tmp/import.log; then exit 1; fi
+          "$engine" --headless --path . --export-release "Web" build/web/index.html
+          touch build/web/.nojekyll
+          test -s build/web/index.html
+          test -s build/web/index.wasm
+          test -s build/web/index.pck
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/web
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
