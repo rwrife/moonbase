@@ -40,6 +40,7 @@ func run() -> void:
 	check_day_night_fade(game)
 	check_structure_states(game)
 	await check_landing_pad_and_supply_ships(game)
+	await check_capcom_hud_and_overhead_map(game)
 	check(game.camera_rig.camera.projection == Camera3D.PROJECTION_ORTHOGONAL,
 		"Gameplay camera must be orthographic")
 	for entry in [
@@ -473,6 +474,69 @@ func check_landing_pad_and_supply_ships(game: ColonyGame) -> void:
 		and game.site.landers[pad_cell].current_phase == "approaching",
 		"Restart must restore starter landing pad and approaching supply ship")
 	check(game.simulation.supplies == 0.0, "Restart must reset supplies to 0")
+
+
+func check_capcom_hud_and_overhead_map(game: ColonyGame) -> void:
+	game.restart()
+	await process_frame
+	# 1. Segmented LED gauges track real simulation totals + hover delta previews
+	var pwr_gauge: LedGauge = game.hud.led_gauges["power"]
+	var heat_gauge: LedGauge = game.hud.led_gauges["heat"]
+	check(is_equal_approx(pwr_gauge.supply, 12.0) and is_equal_approx(pwr_gauge.demand, 9.0),
+		"Power LED gauge must mirror starter supply and demand")
+	check(pwr_gauge.status_tag() == "OK", "Power gauge must report OK with surplus")
+	game.hud._on_tool_hovered("reactor")
+	check(is_equal_approx(pwr_gauge.preview_delta, 24.0) and is_equal_approx(heat_gauge.preview_delta, 12.0),
+		"Hovering Reactor card must preview +24 power and +12 heat deltas on LED gauges")
+	game.hud._on_tool_hovered("")
+	check(is_zero_approx(pwr_gauge.preview_delta), "Clearing hover must reset LED gauge delta")
+
+	# 2. BuildDeck category filtering
+	game.hud.build_deck.set_category("power")
+	check(game.hud.tool_buttons["reactor"].visible and game.hud.tool_buttons["solar"].visible
+		and not game.hud.tool_buttons["lab"].visible,
+		"Power category must show power modules and hide ops modules")
+	game.hud.build_deck.set_category("all")
+	check(game.hud.tool_buttons["lab"].visible and game.hud.tool_buttons["mine"].visible,
+		"All category must restore every module card")
+
+	# 3. OverheadMap click-to-pan, lens switching, and collapse toggle
+	var radar_rect: Rect2 = game.hud.overhead_map.radar_canvas.get_global_rect()
+	check(radar_rect.size.x >= 180.0 and radar_rect.size.y >= 180.0,
+		"Overhead radar canvas must have substantial interactive size")
+	var cam_before := game.camera_rig.position
+	await click(radar_rect.position + radar_rect.size * Vector2(0.82, 0.22))
+	check(game.camera_rig.position.distance_to(cam_before) > 2.0,
+		"Clicking overhead radar must pan camera toward clicked lunar sector")
+	game.camera_command("Home")
+	check(game.camera_rig.position == Vector3.ZERO, "Home camera command must recenter outpost")
+	game.hud.overhead_map.set_lens("power")
+	check(game.hud.overhead_map.current_lens == "power", "Overhead map lens must switch to power")
+	game.hud.overhead_map.set_lens("all")
+	game.hud.toggle_overhead_map()
+	check(game.hud.overhead_map.collapsed and not game.hud.overhead_map.body_box.visible,
+		"Toggling overhead map must collapse radar body")
+	game.hud.toggle_overhead_map()
+	check(not game.hud.overhead_map.collapsed and game.hud.overhead_map.body_box.visible,
+		"Toggling overhead map again must restore radar body")
+
+	# 4. CAPCOM CommsBanner escalation and 1-click Focus Problem action
+	game.simulation.place("reactor", Vector2i(0, 1))
+	game.simulation.set_building_condition(Vector2i(0, 1), ColonySimulation.CONDITION_DAMAGED)
+	game.simulation.report("Life-support alert: Reactor #6 damaged!")
+	check(game.hud.comms_banner.severity == "critical" and game.hud.comms_banner.action_button.visible,
+		"Damaged module alert must escalate CAPCOM comms to critical with 1-click action")
+	game.hud.comms_banner.action_button.pressed.emit()
+	check(game.selected == Vector2i(0, 1) and game.hud.details_panel.visible,
+		"Clicking FOCUS PROBLEM must select and inspect the damaged module")
+
+	# 5. 3D adjacency link previews when hovering next to existing modules
+	game.site.show_preview(Vector2i(1, 0), true, true)
+	game.site.show_preview_links(Vector2i(1, 0), game.simulation, true)
+	check(game.site.preview_links[Vector2i.LEFT].visible and not game.site.preview_links[Vector2i.RIGHT].visible,
+		"3D build preview must highlight adjacent utility link connections")
+	game.site.hide_preview_links()
+	game.restart()
 
 
 func _count_visible_body_parts(model: LunarModule) -> int:
