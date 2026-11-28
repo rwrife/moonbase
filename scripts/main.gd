@@ -33,40 +33,65 @@ func _ready() -> void:
 	hud.speed_requested.connect(set_speed)
 	hud.restart_requested.connect(restart)
 	hud.camera_requested.connect(camera_command)
+	hud.focus_cell_requested.connect(focus_cell)
+	hud.world_pan_requested.connect(pan_camera_to_world)
+	hud.demolish_cell_requested.connect(_demolish_specific_cell)
 	simulation.changed.connect(refresh)
-	simulation.notification.connect(func(message: String): hud.event_log.text = message)
+	simulation.notification.connect(func(message: String):
+		hud.show_notification(message, simulation, paused)
+	)
 	refresh()
 
 
 func _process(delta: float) -> void:
 	advance(delta)
-	var point: Variant = ground_point(get_viewport().get_mouse_position())
+	_sync_camera_radar()
+	var mouse_pos := get_viewport().get_mouse_position()
+	var point: Variant = ground_point(mouse_pos)
 	var over_ui := get_viewport().gui_get_hovered_control() != null
 	if point == null or tool.is_empty() or (over_ui and not dragging_line):
 		site.hide_previews()
+		hud.hide_cursor_hint()
 		return
 	var cell := LunarSite.world_cell(point)
 	if dragging_line and BuildingCatalog.has_kind(tool) and BuildingCatalog.is_line_tool(tool):
 		drag_path = simulation.compute_line_path(tool, drag_start_cell, cell)
 		site.show_line_preview(tool, drag_path, simulation)
+		hud.hide_cursor_hint()
 		return
 	if not simulation.is_inside(cell):
 		site.hide_previews()
+		hud.hide_cursor_hint()
 		return
-	var valid := tool_error(cell).is_empty()
+	var err := tool_error(cell)
+	var valid := err.is_empty()
 	if BuildingCatalog.has_kind(tool):
 		var effective_facing := effective_facing_for(tool, cell)
 		last_preview_facing = effective_facing
 		var masks := simulation.preview_connection_masks(tool, cell, effective_facing)
 		site.show_module_preview(tool, cell, effective_facing, valid, true, masks)
+		site.show_preview_links(cell, simulation, valid)
 	else:
 		site.show_preview(cell, valid, true)
+	if not valid:
+		hud.show_cursor_hint(mouse_pos, err)
+	else:
+		hud.hide_cursor_hint()
 
 
 func effective_facing_for(kind: String, cell: Vector2i) -> int:
 	if manual_facing >= 0:
 		return BuildingCatalog.normalize_facing(manual_facing)
 	return simulation.compute_auto_facing(kind, cell)
+
+
+func _sync_camera_radar() -> void:
+	if camera_rig == null or hud == null:
+		return
+	var vp := get_viewport()
+	if vp == null:
+		return
+	hud.update_camera_quad(camera_rig.ground_view_quad(vp.get_visible_rect().size))
 
 
 func advance(delta: float) -> void:
@@ -117,6 +142,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		set_speed(4)
 	elif event.is_action_pressed("rotate_cw"):
 		rotate_preview()
+	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_M:
+		hud.toggle_overhead_map()
 	elif event.is_action_pressed("ui_cancel"):
 		if dragging_line:
 			_cancel_line_drag()
@@ -187,12 +214,36 @@ func activate_cell(cell: Vector2i) -> void:
 		selected = cell
 		site.set_selection(selected, _has_selectable_structure(selected))
 		hud.inspect(simulation, selected)
+		hud.overhead_map.update_map(simulation, selected, paused)
+
+
+func _demolish_specific_cell(cell: Vector2i) -> void:
+	if simulation.demolish(cell) and selected == cell and not _has_selectable_structure(cell):
+		clear_selection()
+
+
+func focus_cell(cell: Vector2i) -> void:
+	if not simulation.is_inside(cell):
+		return
+	var pos := LunarSite.cell_position(cell)
+	camera_rig.focus_world(Vector2(pos.x, pos.z))
+	selected = cell
+	site.set_selection(selected, _has_selectable_structure(selected))
+	hud.inspect(simulation, selected)
+	hud.overhead_map.update_map(simulation, selected, paused)
+	_sync_camera_radar()
+
+
+func pan_camera_to_world(world_xz: Vector2) -> void:
+	camera_rig.focus_world(world_xz)
+	_sync_camera_radar()
 
 
 func clear_selection() -> void:
 	selected = Vector2i(999, 999)
 	site.set_selection(selected, false)
 	hud.inspect(simulation, selected)
+	hud.overhead_map.update_map(simulation, selected, paused)
 
 
 func select_tool(kind: String) -> void:
@@ -242,9 +293,13 @@ func camera_command(command: String) -> void:
 			camera_rig.zoom(-1)
 		"Zoom -":
 			camera_rig.zoom(1)
+		"Home":
+			camera_rig.reset_view()
+	_sync_camera_radar()
 
 
 func refresh() -> void:
 	site.synchronize(simulation)
 	site.set_selection(selected, _has_selectable_structure(selected))
 	hud.update_state(simulation, paused, speed, selected)
+	_sync_camera_radar()

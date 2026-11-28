@@ -28,6 +28,7 @@ var power_line_models: Dictionary = {}
 var landers: Dictionary = {}
 var indicators: Dictionary = {}
 var preview: MeshInstance3D
+var preview_links: Dictionary = {}
 var preview_root: Node3D
 var preview_ghost: LunarModule
 var preview_ghost_kind := ""
@@ -104,6 +105,7 @@ func _ready() -> void:
 		Vector3.ZERO, good_material)
 	preview.visible = false
 	preview.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_build_preview_links()
 	preview_root = Node3D.new()
 	preview_root.name = "PreviewGhostRoot"
 	preview_root.visible = false
@@ -458,6 +460,37 @@ func synchronize(simulation: ColonySimulation) -> void:
 	sync_lighting(simulation)
 
 
+func _build_preview_links() -> void:
+	for dir: Vector2i in ColonySimulation.NEIGHBORS:
+		var horizontal := dir.x != 0
+		var bar_size := Vector3(CELL_SIZE * 0.62, 0.12, 0.28) if horizontal else Vector3(0.28, 0.12, CELL_SIZE * 0.62)
+		var bar := _box(self, bar_size, Vector3.ZERO, neutral_material)
+		bar.visible = false
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		preview_links[dir] = bar
+
+
+func show_preview_links(cell: Vector2i, simulation: ColonySimulation, enabled: bool) -> void:
+	if not enabled or simulation == null:
+		hide_preview_links()
+		return
+	var origin := surface_position(cell)
+	for dir: Vector2i in preview_links:
+		var bar: MeshInstance3D = preview_links[dir]
+		var nb := cell + dir
+		if simulation.buildings.has(nb) or simulation.power_lines.has(nb):
+			var nb_pos := surface_position(nb)
+			bar.position = origin.lerp(nb_pos, 0.5) + Vector3(0, 0.18, 0)
+			bar.visible = true
+		else:
+			bar.visible = false
+
+
+func hide_preview_links() -> void:
+	for bar: MeshInstance3D in preview_links.values():
+		bar.visible = false
+
+
 func _build_selection_box() -> void:
 	selection_material = _material(Color(0.32, 0.9, 1.0, 0.92), true)
 	selection_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
@@ -511,6 +544,7 @@ func hide_previews() -> void:
 	preview.visible = false
 	preview_root.visible = false
 	path_preview_root.visible = false
+	hide_preview_links()
 
 
 func show_preview(cell: Vector2i, valid: bool, enabled: bool) -> void:
@@ -519,6 +553,8 @@ func show_preview(cell: Vector2i, valid: bool, enabled: bool) -> void:
 	preview.material_override = good_material if valid else bad_material
 	preview_root.visible = false
 	path_preview_root.visible = false
+	if not enabled or not valid:
+		hide_preview_links()
 
 
 ## Renders a translucent 3D module ghost with Cyan Service Port arrows and Amber Power Port indicators.

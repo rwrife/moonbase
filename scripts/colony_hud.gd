@@ -1,6 +1,9 @@
 class_name ColonyHUD
 extends CanvasLayer
 
+## CAPCOM Arcade Deck + Interactive Overhead Tactical Map HUD coordinator,
+## integrated with standardized Power/Service connectors, rotation, and HV power lines.
+
 signal tool_selected(kind: String)
 signal selection_cleared
 signal rotate_requested
@@ -8,151 +11,301 @@ signal pause_requested
 signal speed_requested(value: int)
 signal restart_requested
 signal camera_requested(command: String)
+signal focus_cell_requested(cell: Vector2i)
+signal world_pan_requested(world_xz: Vector2)
+signal demolish_cell_requested(cell: Vector2i)
 
 var stats: Label
 var utilities: Label
 var logistics: Label
 var objective: Label
+var next_step_label: Label
+var science_bar: ProgressBar
+var exports_bar: ProgressBar
 var event_log: Label
-var inspector: Label
 var details_panel: PanelContainer
 var details_title: Label
 var close_details_button: Button
+var details_center_button: Button
+var details_demolish_button: Button
+var inspector: Label
 var tool_label: Label
 var facing_label: Label
 var rotate_button: Button
 var pause_button: Button
 var speed_buttons: Dictionary = {}
 var tool_buttons: Dictionary = {}
+var led_gauges: Dictionary = {}
+var horizon_bar: HorizonBar
+var overhead_map: OverheadMap
+var comms_banner: CommsBanner
+var build_deck: BuildDeck
+var cursor_hint: PanelContainer
+var cursor_hint_label: Label
+
 var mode := ""
+var hovered_tool := ""
+var current_selected := Vector2i(999, 999)
+var last_simulation: ColonySimulation
 
 
 func _ready() -> void:
 	var root := Control.new()
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	root.theme = CapcomTheme.build_root_theme()
 	add_child(root)
-	var theme := Theme.new()
-	theme.default_font_size = 17
-	var panel_style := StyleBoxFlat.new()
-	panel_style.bg_color = Color(0.025, 0.047, 0.078, 0.96)
-	panel_style.border_color = Color(0.18, 0.3, 0.4)
-	panel_style.set_border_width_all(1)
-	panel_style.set_content_margin_all(14)
-	theme.set_stylebox("panel", "PanelContainer", panel_style)
-	root.theme = theme
-	var top := _panel(root, Vector2(0, 0), Vector2(1, 0), Vector4(16, 16, -16, 168))
-	var header := VBoxContainer.new()
-	top.add_child(header)
-	var title := _label("SELENE FRONTIER  /  POLAR OUTPOST", 23)
-	title.add_theme_color_override("font_color", Color(0.45, 0.84, 0.9))
-	header.add_child(title)
-	stats = _label("")
-	header.add_child(stats)
-	utilities = _label("")
-	header.add_child(utilities)
-	logistics = _label("", 16)
-	logistics.add_theme_color_override("font_color", Color(0.86, 0.78, 0.52))
-	header.add_child(logistics)
-	var controls := HBoxContainer.new()
-	header.add_child(controls)
-	pause_button = _button("Pause [Space]", func(): pause_requested.emit())
-	controls.add_child(pause_button)
+
+	_build_top_bar(root)
+	_build_left_column(root)
+	_build_comms_banner(root)
+	_build_overhead_map(root)
+	_build_deck(root)
+	_build_cursor_hint(root)
+
+
+func _build_top_bar(root: Control) -> void:
+	var top := _panel(root, Vector2(0, 0), Vector2(1, 0), Vector4(12, 10, -12, 74))
+	top.add_theme_stylebox_override("panel", CapcomTheme.make_panel_box(
+		CapcomTheme.BG_PANEL_SOLID, CapcomTheme.BORDER_SUBTLE, 9, 1, 10, 7
+	))
+	var bar := HBoxContainer.new()
+	bar.add_theme_constant_override("separation", 8)
+	bar.alignment = BoxContainer.ALIGNMENT_CENTER
+	top.add_child(bar)
+
+	# 4 Segmented CAPCOM LED gauges
+	for entry in [
+		["power", "PWR"],
+		["water", "H2O"],
+		["oxygen", "O2"],
+		["heat", "HEAT"],
+	]:
+		var gauge := LedGauge.new()
+		gauge.configure(entry[0], entry[1])
+		led_gauges[entry[0]] = gauge
+		bar.add_child(gauge)
+
+	# 30-Day Sun/Night Orbital Horizon Bar
+	horizon_bar = HorizonBar.new()
+	bar.add_child(horizon_bar)
+
+	# Compact Economy / Supplies / Crew / Logistics readout box
+	var vitals_panel := PanelContainer.new()
+	vitals_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	vitals_panel.add_theme_stylebox_override("panel", CapcomTheme.make_panel_box(
+		CapcomTheme.BG_INSET, CapcomTheme.BORDER_SUBTLE, 6, 1, 9, 4
+	))
+	bar.add_child(vitals_panel)
+	var vitals_box := VBoxContainer.new()
+	vitals_box.add_theme_constant_override("separation", 2)
+	vitals_panel.add_child(vitals_box)
+
+	stats = _label("", 13)
+	stats.add_theme_color_override("font_color", CapcomTheme.TEXT_PRIMARY)
+	vitals_box.add_child(stats)
+
+	logistics = _label("", 12)
+	logistics.add_theme_color_override("font_color", Color(0.92, 0.80, 0.48))
+	vitals_box.add_child(logistics)
+
+	# Hidden compatibility label kept updated for any caller reading hud.utilities
+	utilities = _label("", 12)
+	utilities.visible = false
+	vitals_box.add_child(utilities)
+
+	# Compact Clock Cluster (Pause / 1x / 2x / 4x / Restart)
+	var clock_box := HBoxContainer.new()
+	clock_box.add_theme_constant_override("separation", 4)
+	bar.add_child(clock_box)
+
+	pause_button = _button("Pause", func(): pause_requested.emit())
+	pause_button.tooltip_text = "Pause or resume simulation [Space]"
+	CapcomTheme.style_button(pause_button, CapcomTheme.STATUS_WARN, 9, 5, 6)
+	clock_box.add_child(pause_button)
+
 	for speed in [1, 2, 4]:
 		var button := _button("%dx" % speed, func(): speed_requested.emit(speed))
 		button.toggle_mode = true
+		button.tooltip_text = "Set simulation speed to %dx" % speed
+		CapcomTheme.style_button(button, CapcomTheme.ACCENT_CYAN, 8, 5, 6)
 		speed_buttons[speed] = button
-		controls.add_child(button)
-	controls.add_child(_button("Restart", func(): restart_requested.emit()))
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	controls.add_child(spacer)
-	for command in ["Left", "Right", "Up", "Down", "Orbit -", "Orbit +", "Zoom +", "Zoom -"]:
-		controls.add_child(_button(command, func(): camera_requested.emit(command)))
-	var right := _panel(root, Vector2(1, 0), Vector2(1, 1), Vector4(-325, 212, -16, -110))
-	var scroll := ScrollContainer.new()
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	right.add_child(scroll)
-	var tools := VBoxContainer.new()
-	tools.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.add_child(tools)
-	tools.add_child(_label("CONSTRUCTION", 20))
-	tool_label = _label("Mode: Inspect")
-	tools.add_child(tool_label)
-	var orient_row := HBoxContainer.new()
-	tools.add_child(orient_row)
-	facing_label = _label("Facing: Auto", 15)
-	facing_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	orient_row.add_child(facing_label)
-	rotate_button = _button("Rotate [R]", func(): rotate_requested.emit())
-	orient_row.add_child(rotate_button)
-	var inspect_btn := _button("Inspect / cancel [Esc]", func(): tool_selected.emit(""))
-	tools.add_child(inspect_btn)
-	var connectors_header := _label("CONNECTORS & LINES", 15)
-	connectors_header.add_theme_color_override("font_color", Color(0.45, 0.84, 0.9))
-	tools.add_child(connectors_header)
-	var modules_header_added := false
-	for kind in BuildingCatalog.ORDER:
-		if not modules_header_added and not (kind in ["support_hub", "tunnel", "power_line"]):
-			modules_header_added = true
-			var modules_header := _label("MODULES", 15)
-			modules_header.add_theme_color_override("font_color", Color(0.45, 0.84, 0.9))
-			tools.add_child(modules_header)
-		var data := BuildingCatalog.definition(kind)
-		var button := _button("%s  /  %d cr" % [data["name"], data["cost"]],
-			func(): tool_selected.emit(kind))
-		button.tooltip_text = data["description"]
-		button.toggle_mode = true
-		button.custom_minimum_size.y = 34
-		tool_buttons[kind] = button
-		tools.add_child(button)
-	var bulldoze := _button("Bulldoze pad  /  %d cr" % ColonySimulation.BULLDOZE_COST,
-		func(): tool_selected.emit("bulldoze"))
-	bulldoze.tooltip_text = "Clear rocks and level regolith into a construction pad."
-	bulldoze.toggle_mode = true
-	tool_buttons["bulldoze"] = bulldoze
-	tools.add_child(bulldoze)
-	var demolish := _button("Demolish  /  25% refund", func(): tool_selected.emit("demolish"))
-	demolish.toggle_mode = true
-	tool_buttons["demolish"] = demolish
-	tools.add_child(demolish)
-	var left := _panel(root, Vector2(0, 0), Vector2(0, 0), Vector4(16, 212, 315, 340))
+		clock_box.add_child(button)
+
+	var restart_btn := _button("Reset", func(): restart_requested.emit())
+	restart_btn.tooltip_text = "Restart colony scenario"
+	CapcomTheme.style_button(restart_btn, CapcomTheme.STATUS_CRIT, 8, 5, 6)
+	clock_box.add_child(restart_btn)
+
+
+func _build_left_column(root: Control) -> void:
+	# Compact Founding Charter tracker (top-left)
+	var charter := _panel(root, Vector2(0, 0), Vector2(0, 0), Vector4(12, 82, 260, 184))
+	charter.add_theme_stylebox_override("panel", CapcomTheme.make_panel_box(
+		CapcomTheme.BG_PANEL, CapcomTheme.BORDER_SUBTLE, 9, 1, 10, 6
+	))
 	var mission := VBoxContainer.new()
-	left.add_child(mission)
-	mission.add_child(_label("FOUNDING CHARTER", 20))
-	objective = _label("")
+	mission.add_theme_constant_override("separation", 3)
+	charter.add_child(mission)
+
+	var charter_hdr := _label("FOUNDING CHARTER", 12)
+	charter_hdr.add_theme_color_override("font_color", CapcomTheme.ACCENT_CYAN)
+	mission.add_child(charter_hdr)
+
+	science_bar = _progress_bar(Color(0.68, 0.52, 0.92), 30.0)
+	exports_bar = _progress_bar(Color(0.94, 0.68, 0.28), 40.0)
+	var bars_row := HBoxContainer.new()
+	bars_row.add_theme_constant_override("separation", 6)
+	bars_row.add_child(science_bar)
+	bars_row.add_child(exports_bar)
+	mission.add_child(bars_row)
+
+	objective = _label("", 12)
+	objective.add_theme_color_override("font_color", CapcomTheme.TEXT_PRIMARY)
 	mission.add_child(objective)
-	details_panel = _panel(root, Vector2(0, 0), Vector2(0, 1), Vector4(16, 352, 315, -110))
+
+	next_step_label = _label("", 11)
+	next_step_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	next_step_label.add_theme_color_override("font_color", CapcomTheme.STATUS_WARN)
+	mission.add_child(next_step_label)
+
+	# Contextual Module/Tile Details Drawer (sits cleanly above OverheadMap at 1280x800)
+	details_panel = _panel(root, Vector2(0, 0), Vector2(0, 1), Vector4(12, 192, 260, -318))
 	details_panel.name = "DetailsPanel"
 	details_panel.visible = false
+	details_panel.add_theme_stylebox_override("panel", CapcomTheme.make_panel_box(
+		CapcomTheme.BG_PANEL_SOLID, CapcomTheme.BORDER_BRIGHT, 9, 1, 10, 8
+	))
 	var details_box := VBoxContainer.new()
+	details_box.add_theme_constant_override("separation", 5)
 	details_panel.add_child(details_box)
+
 	var details_header := HBoxContainer.new()
+	details_header.add_theme_constant_override("separation", 4)
 	details_box.add_child(details_header)
-	details_title = _label("MODULE DETAILS", 19)
-	details_title.add_theme_color_override("font_color", Color(0.45, 0.84, 0.9))
+
+	details_title = _label("MODULE DETAILS", 13)
+	details_title.add_theme_color_override("font_color", CapcomTheme.ACCENT_CYAN)
 	details_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details_header.add_child(details_title)
+
+	details_center_button = _button("Focus", func():
+		if current_selected != Vector2i(999, 999):
+			focus_cell_requested.emit(current_selected)
+	)
+	details_center_button.tooltip_text = "Center camera on selected tile"
+	details_center_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(details_center_button)
+	details_header.add_child(details_center_button)
+
 	close_details_button = _button("X", func(): selection_cleared.emit())
 	close_details_button.tooltip_text = "Close details [Esc]"
+	close_details_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(close_details_button)
 	details_header.add_child(close_details_button)
+
 	details_box.add_child(HSeparator.new())
+
 	var details_scroll := ScrollContainer.new()
 	details_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	details_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	details_box.add_child(details_scroll)
-	inspector = _label("Click a module to inspect its properties, power grid and service corridor.", 15)
+
+	inspector = _label("Click a module to inspect its properties, ports, power grid, and service corridor.", 12)
 	inspector.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details_scroll.add_child(inspector)
-	var bottom := _panel(root, Vector2(0, 1), Vector2(1, 1), Vector4(16, -98, -16, -16))
-	var footer := VBoxContainer.new()
-	bottom.add_child(footer)
-	event_log = _label("")
-	event_log.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	footer.add_child(event_log)
-	footer.add_child(_label(
-		"WASD/arrows pan  |  Q/E orbit  |  Wheel zoom  |  R rotate  |  Drag tunnel/power line  |  Right-click/Esc cancel", 14))
+
+	details_demolish_button = _button("Demolish Module (+25% refund)", func():
+		if current_selected != Vector2i(999, 999):
+			demolish_cell_requested.emit(current_selected)
+	)
+	details_demolish_button.visible = false
+	details_demolish_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(details_demolish_button, CapcomTheme.STATUS_CRIT, 8, 4, 5)
+	details_box.add_child(details_demolish_button)
+
+
+func _build_comms_banner(root: Control) -> void:
+	comms_banner = CommsBanner.new()
+	comms_banner.anchor_left = 1.0
+	comms_banner.anchor_top = 0.0
+	comms_banner.anchor_right = 1.0
+	comms_banner.anchor_bottom = 0.0
+	comms_banner.offset_left = -332
+	comms_banner.offset_top = 82
+	comms_banner.offset_right = -12
+	comms_banner.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	comms_banner.action_tool_requested.connect(func(kind: String): tool_selected.emit(kind))
+	comms_banner.focus_cell_requested.connect(func(cell: Vector2i): focus_cell_requested.emit(cell))
+	root.add_child(comms_banner)
+	event_log = comms_banner.message_label
+
+
+func _build_overhead_map(root: Control) -> void:
+	overhead_map = OverheadMap.new()
+	overhead_map.anchor_left = 0.0
+	overhead_map.anchor_top = 1.0
+	overhead_map.anchor_right = 0.0
+	overhead_map.anchor_bottom = 1.0
+	overhead_map.offset_left = 12
+	overhead_map.offset_bottom = -12
+	overhead_map.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	overhead_map.world_pan_requested.connect(func(pos: Vector2): world_pan_requested.emit(pos))
+	overhead_map.camera_command_requested.connect(func(cmd: String): camera_requested.emit(cmd))
+	root.add_child(overhead_map)
+
+
+func _build_deck(root: Control) -> void:
+	build_deck = BuildDeck.new()
+	build_deck.anchor_left = 1.0
+	build_deck.anchor_top = 1.0
+	build_deck.anchor_right = 1.0
+	build_deck.anchor_bottom = 1.0
+	build_deck.offset_right = -12
+	build_deck.offset_bottom = -12
+	build_deck.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	build_deck.grow_vertical = Control.GROW_DIRECTION_BEGIN
+	build_deck.tool_selected.connect(func(kind: String): tool_selected.emit(kind))
+	build_deck.tool_hovered.connect(_on_tool_hovered)
+	build_deck.rotate_requested.connect(func(): rotate_requested.emit())
+	root.add_child(build_deck)
+	tool_buttons = build_deck.tool_buttons
+	tool_label = build_deck.mode_label
+	facing_label = build_deck.facing_label
+	rotate_button = build_deck.rotate_button
+
+
+func _build_cursor_hint(root: Control) -> void:
+	cursor_hint = PanelContainer.new()
+	cursor_hint.visible = false
+	cursor_hint.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cursor_hint.add_theme_stylebox_override("panel", CapcomTheme.make_panel_box(
+		Color(0.18, 0.04, 0.05, 0.94), CapcomTheme.BORDER_CRIT, 6, 1, 8, 4
+	))
+	cursor_hint_label = _label("", 12)
+	cursor_hint_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	cursor_hint_label.add_theme_color_override("font_color", Color(1.0, 0.90, 0.90))
+	cursor_hint.add_child(cursor_hint_label)
+	root.add_child(cursor_hint)
+
+
+func _progress_bar(fill_color: Color, max_val: float) -> ProgressBar:
+	var bar := ProgressBar.new()
+	bar.min_value = 0.0
+	bar.max_value = max_val
+	bar.show_percentage = false
+	bar.custom_minimum_size = Vector2(0, 7)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var bg := StyleBoxFlat.new()
+	bg.bg_color = CapcomTheme.BG_INSET
+	bg.set_corner_radius_all(3)
+	var fill := StyleBoxFlat.new()
+	fill.bg_color = fill_color
+	fill.set_corner_radius_all(3)
+	bar.add_theme_stylebox_override("background", bg)
+	bar.add_theme_stylebox_override("fill", fill)
+	return bar
 
 
 func _panel(parent: Control, start: Vector2, end: Vector2, offsets: Vector4) -> PanelContainer:
@@ -169,7 +322,7 @@ func _panel(parent: Control, start: Vector2, end: Vector2, offsets: Vector4) -> 
 	return panel
 
 
-func _label(text: String, font_size: int = 17) -> Label:
+func _label(text: String, font_size: int = 13) -> Label:
 	var label := Label.new()
 	label.text = text
 	label.add_theme_font_size_override("font_size", font_size)
@@ -184,75 +337,162 @@ func _button(text: String, callback: Callable) -> Button:
 	return button
 
 
+func _on_tool_hovered(kind: String) -> void:
+	hovered_tool = kind
+	_refresh_gauge_deltas()
+
+
+func _refresh_gauge_deltas() -> void:
+	var preview_kind := hovered_tool if not hovered_tool.is_empty() else mode
+	var is_night := last_simulation != null and last_simulation.is_night()
+	for utility: String in led_gauges:
+		var delta := 0.0
+		if BuildingCatalog.has_kind(preview_kind):
+			var data := BuildingCatalog.definition(preview_kind)
+			var prod := float(data.get(utility, 0.0))
+			if BuildingCatalog.canonical_kind(preview_kind) == "solar" and utility == "power" and is_night:
+				prod = 0.0
+			var use := float(data.get(utility + "_use", 0.0))
+			delta = prod - use
+		led_gauges[utility].set_preview_delta(delta)
+
+
 func set_tool(kind: String) -> void:
 	mode = kind
-	tool_label.text = "Mode: " + (
-		"Inspect" if kind.is_empty() else
-		"Demolish" if kind == "demolish" else
-		"Bulldoze" if kind == "bulldoze" else BuildingCatalog.definition(kind)["name"]
-	)
-	for key: String in tool_buttons:
-		tool_buttons[key].set_pressed_no_signal(key == kind)
+	build_deck.set_mode(kind)
+	if kind.is_empty():
+		hide_cursor_hint()
+	_refresh_gauge_deltas()
 
 
 func set_facing_mode(manual_facing: int) -> void:
-	if manual_facing < 0:
-		facing_label.text = "Facing: Auto"
-	else:
-		facing_label.text = "Facing: " + BuildingCatalog.facing_label(manual_facing)
+	build_deck.set_facing_mode(manual_facing)
+
+
+func toggle_overhead_map() -> void:
+	overhead_map.toggle_collapsed()
+
+
+func show_cursor_hint(screen_pos: Vector2, message: String) -> void:
+	if message.is_empty():
+		cursor_hint.visible = false
+		return
+	cursor_hint_label.text = message
+	cursor_hint.visible = true
+	cursor_hint.reset_size()
+	var vp := get_viewport().get_visible_rect().size
+	var x := clampf(screen_pos.x + 16.0, 12.0, maxf(12.0, vp.x - cursor_hint.size.x - 12.0))
+	var y := clampf(screen_pos.y - 34.0, 80.0, maxf(80.0, vp.y - cursor_hint.size.y - 12.0))
+	cursor_hint.position = Vector2(x, y)
+
+
+func hide_cursor_hint() -> void:
+	if cursor_hint != null:
+		cursor_hint.visible = false
+
+
+func show_notification(message: String, simulation: ColonySimulation, paused: bool) -> void:
+	comms_banner.set_report(message, simulation, paused)
+
+
+func update_camera_quad(quad_xz: PackedVector2Array) -> void:
+	overhead_map.update_camera_quad(quad_xz)
 
 
 func update_state(simulation: ColonySimulation, paused: bool, speed: int,
 		selected: Vector2i) -> void:
-	stats.text = "Day %d  /  %s   |   Credits %.0f   |   Supplies %.0f %s   |   Crew %d/%d safe   |   Morale %.0f%%" % [
-		simulation.day, "NIGHT" if simulation.is_night() else "SUNLIGHT",
-		simulation.credits, simulation.supplies, ColonySimulation.SUPPLY_DELIVERY_UNIT,
+	last_simulation = simulation
+	current_selected = selected
+
+	var net_credits := _net_daily_credits(simulation)
+	var net_tag := "%+.0f/d" % net_credits
+	stats.text = "Credits %.0f (%s)  |  Supplies %.0f %s  |  Crew %d/%d  |  Morale %.0f%%" % [
+		simulation.credits, net_tag, simulation.supplies, ColonySimulation.SUPPLY_DELIVERY_UNIT,
 		simulation.safe_crew, simulation.crew, simulation.morale
 	]
+
 	var parts: PackedStringArray = []
 	for utility in ["power", "water", "oxygen", "heat"]:
 		var total := simulation.totals(utility)
+		led_gauges[utility].set_values(total.x, total.y)
 		parts.append("%s %.0f/%.0f" % [utility.capitalize(), total.x, total.y])
-	utilities.text = "Supply / demand: " + "   |   ".join(parts) + "   (power & service connections matter)"
+	utilities.text = "Supply / demand: " + " | ".join(parts)
+	_refresh_gauge_deltas()
+
+	horizon_bar.update_cycle(simulation.day, simulation.cycle_day(), simulation.is_night())
 	update_delivery_status(simulation, selected)
-	objective.text = "Science %.0f/30   Exports %.0f/40\nDay %d/30   Morale >=65%%\n%s" % [
-		simulation.science, simulation.exports, simulation.day,
-		"CHARTER COMPLETE" if simulation.charter_complete else "Keep all crew supplied."
+
+	science_bar.value = minf(simulation.science, 30.0)
+	exports_bar.value = minf(simulation.exports, 40.0)
+	objective.text = "Sci %.0f/30  |  Exp %.0f/40  |  Day %d/30" % [
+		simulation.science, simulation.exports, simulation.day
 	]
-	event_log.text = simulation.last_report
-	pause_button.text = "Resume [Space]" if paused else "Pause [Space]"
+	next_step_label.text = _recommended_next_step(simulation)
+
+	comms_banner.set_report(simulation.last_report, simulation, paused)
+	pause_button.text = "Resume" if paused else "Pause"
 	for value: int in speed_buttons:
 		speed_buttons[value].set_pressed_no_signal(value == speed)
-	for kind: String in tool_buttons:
-		if kind == "bulldoze":
-			tool_buttons[kind].disabled = simulation.credits < ColonySimulation.BULLDOZE_COST
-		elif BuildingCatalog.has_kind(kind):
-			tool_buttons[kind].disabled = (
-				simulation.credits < float(BuildingCatalog.definition(kind)["cost"])
-			)
+
+	build_deck.update_state(simulation)
+	overhead_map.update_map(simulation, selected, paused)
 	inspect(simulation, selected)
+
+
+func _net_daily_credits(simulation: ColonySimulation) -> float:
+	var upkeep := 0.0
+	var income := 0.0
+	for b: Dictionary in simulation.buildings.values():
+		var kind: String = b["kind"]
+		upkeep += float(BuildingCatalog.definition(kind)["upkeep"])
+		if bool(b["active"]) and bool(b.get("crew_access", false)) and kind == "mine":
+			income += 24.0
+	return income - upkeep
+
+
+func _recommended_next_step(simulation: ColonySimulation) -> String:
+	if simulation.charter_complete:
+		return "CHARTER COMPLETE! Keep expanding."
+	if simulation.safe_crew < simulation.crew:
+		return "ALERT: Restore power/water/O2/heat to habitats."
+	var has_reactor := false
+	var has_lab := false
+	var has_mine := false
+	for b: Dictionary in simulation.buildings.values():
+		match str(b["kind"]):
+			"reactor":
+				has_reactor = true
+			"lab":
+				has_lab = true
+			"mine":
+				has_mine = true
+	var pos := (simulation.day - 1) % ColonySimulation.CYCLE_DAYS
+	var days_to_night := maxi(0, ColonySimulation.DAYLIGHT_DAYS - pos)
+	if not has_reactor and (simulation.is_night() or days_to_night <= 10):
+		return "Next: Build a Fission Reactor before Day 25 night."
+	if not has_lab and simulation.science < 30.0:
+		return "Next: Add a Science Lab (+1 Sci/d) on a service corridor."
+	if not has_mine and simulation.exports < 40.0:
+		return "Next: Add a Regolith Refinery (+24 cr/d)."
+	return "Nominal: Maintain Morale >= 65% through Day 30."
 
 
 func update_delivery_status(simulation: ColonySimulation, selected: Vector2i) -> void:
 	var summary := simulation.next_delivery_summary()
 	var active_pads: int = summary["active_pads"]
 	if active_pads > 0:
-		logistics.text = "Supply pads: %d active (+%.0f %s / %.0f-%.0fd each)   |   Next landing: %.1fd (%s)" % [
+		logistics.text = "Supply pads: %d active  |  Next landing: %.1fd (%s)" % [
 			active_pads,
-			ColonySimulation.SUPPLY_DELIVERY_AMOUNT,
-			ColonySimulation.SUPPLY_DELIVERY_UNIT,
-			ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MIN,
-			ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MAX,
 			float(summary["next_time"]),
 			ColonySimulation.phase_label(str(summary["next_phase"]))
 		]
 	else:
-		logistics.text = "Supply pads: 0 active  (Build a Landing pad for +%.0f %s every %.0f-%.0fd)" % [
+		logistics.text = "Supply pads: 0 active  (Build a Landing pad for +%.0f %s deliveries)" % [
 			ColonySimulation.SUPPLY_DELIVERY_AMOUNT,
 			ColonySimulation.SUPPLY_DELIVERY_UNIT,
-			ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MIN,
-			ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MAX
 		]
+	horizon_bar.update_cycle(simulation.day, simulation.cycle_day(), simulation.is_night())
+	overhead_map.update_map(simulation, selected, pause_button.text == "Resume")
 	if simulation.buildings.has(selected) and simulation.buildings[selected]["kind"] == "landing_pad":
 		inspect(simulation, selected)
 
@@ -305,9 +545,11 @@ func _module_outputs(building: Dictionary, data: Dictionary, simulation: ColonyS
 				ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MAX
 			])
 		"support_hub":
-			outputs.append("4-way service & power hub")
+			outputs.append("4-way service hub + HV power bus")
 		"tunnel":
-			outputs.append("Transfers crew, resources & power")
+			outputs.append("Service corridor + power bus")
+		"power_line":
+			outputs.append("HV power transmission")
 	return "None" if outputs.is_empty() else ", ".join(outputs)
 
 
@@ -320,46 +562,58 @@ func _module_demands(data: Dictionary) -> String:
 	return "None" if demands.is_empty() else ", ".join(demands)
 
 
-func _mask_summary(mask: int) -> String:
-	var dirs: PackedStringArray = []
+func _port_names(mask: int) -> String:
+	var names: PackedStringArray = []
 	if (mask & BuildingCatalog.BIT_N) != 0:
-		dirs.append("N")
+		names.append("N")
 	if (mask & BuildingCatalog.BIT_E) != 0:
-		dirs.append("E")
+		names.append("E")
 	if (mask & BuildingCatalog.BIT_S) != 0:
-		dirs.append("S")
+		names.append("S")
 	if (mask & BuildingCatalog.BIT_W) != 0:
-		dirs.append("W")
-	return "none" if dirs.is_empty() else "/".join(dirs)
+		names.append("W")
+	return "none" if names.is_empty() else "/".join(names)
+
+
+func _service_port_mask(kind: String, facing: int) -> int:
+	var mask := 0
+	for dir: Vector2i in BuildingCatalog.world_service_ports(kind, facing):
+		mask |= BuildingCatalog.dir_bit(dir)
+	return mask
 
 
 func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
+	current_selected = cell
 	if not simulation.buildings.has(cell):
 		if simulation.power_lines.has(cell):
 			details_panel.visible = true
-			details_title.text = "MODULE DETAILS"
+			details_demolish_button.visible = true
+			details_demolish_button.text = "Demolish Power Line (+25%)"
+			details_title.text = "POWER LINE DETAILS"
 			var pl: Dictionary = simulation.power_lines[cell]
-			var p_idx := int(pl.get("power_network", -1))
-			var data := BuildingCatalog.definition("power_line")
+			var pnet: Dictionary = simulation.power_networks[pl["power_network"]]
+			var p_ok := bool(pnet["powered"])
 			var lines: PackedStringArray = [
-				"Power line #%d" % int(pl["id"]),
-				"Tile %d, %d  /  %s" % [cell.x, cell.y, "ENERGIZED" if bool(pl["active"]) else "UNPOWERED"],
-				"Links: " + _mask_summary(int(pl["power_mask"])),
+				"Power line #%d" % pl["id"],
+				"Tile %d, %d  /  %s" % [cell.x, cell.y, "ENERGIZED" if pl["active"] else "UNPOWERED"],
+				"Carries high-voltage power only (no crew or pressurized service corridor).",
+				"Connected power sides: %s" % _port_names(int(pl.get("power_mask", 0))),
 				"",
 				"Properties:",
-				"Cost: %d cr  |  Upkeep: %d cr/d" % [int(data["cost"]), int(data["upkeep"])],
-				"Output: Transfers electricity only",
+				"Cost: %d cr  |  Upkeep: 0 cr/d" % int(BuildingCatalog.definition("power_line")["cost"]),
+				"Output: HV power transmission",
+				"Demand: None",
+				"",
+				"HV Power grid: %.0f / %.0f" % [float(pnet["supply"]), float(pnet["demand"])],
+				"Power status: " + ("nominal" if p_ok else "overloaded / unpowered"),
 			]
-			if p_idx >= 0 and p_idx < simulation.power_networks.size():
-				var p_net: Dictionary = simulation.power_networks[p_idx]
-				lines.append("Power grid: %.0f / %.0f" % [float(p_net["supply"]), float(p_net["demand"])])
-			lines.append("Does not pass crew, water, oxygen or heat.")
 			inspector.text = "\n".join(lines)
 			return
+		details_demolish_button.visible = false
 		if not simulation.is_inside(cell):
 			details_panel.visible = false
 			details_title.text = "MODULE DETAILS"
-			inspector.text = "Click a module to inspect its properties, power grid and service corridor.\nFrosted ground contains ice."
+			inspector.text = "Click a module to inspect its properties, ports, power grid, and service corridor.\nFrosted ground contains ice."
 			return
 		details_panel.visible = true
 		details_title.text = "TILE DETAILS"
@@ -375,21 +629,18 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 		inspector.text = "\n".join(lines)
 		return
 	details_panel.visible = true
+	details_demolish_button.visible = true
+	details_demolish_button.text = "Demolish Module (+25% refund)"
 	details_title.text = "MODULE DETAILS"
 	var building: Dictionary = simulation.buildings[cell]
-	var kind: String = building["kind"]
-	var data := BuildingCatalog.definition(kind)
-	var s_idx := int(building.get("service_network", building["network"]))
-	var p_idx := int(building.get("power_network", -1))
-	var network: Dictionary = simulation.service_networks[s_idx]
+	var data := BuildingCatalog.definition(building["kind"])
+	var pnet: Dictionary = simulation.power_networks[building["power_network"]]
+	var snet: Dictionary = simulation.service_networks[building["service_network"]]
+	var facing := int(building.get("facing", 0))
+	var avail_service := _service_port_mask(building["kind"], facing)
 	var lines: PackedStringArray = [
 		"%s #%d" % [data["name"], building["id"]],
 		"Tile %d, %d  /  %s" % [cell.x, cell.y, _status_text(building)],
-		"Facing: %s" % BuildingCatalog.facing_label(int(building.get("facing", 0))),
-		"Service ports: %s  |  Power: %s" % [
-			_mask_summary(int(building.get("service_mask", 0))),
-			_mask_summary(int(building.get("power_mask", 0)))
-		],
 		str(data["description"]),
 		"",
 		"Properties:",
@@ -397,10 +648,15 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 		"Condition: %s" % _condition_label(building),
 		"Output: %s" % _module_outputs(building, data, simulation),
 		"Demand: %s" % _module_demands(data),
+		"Facing: %s  |  Service ports: %s (mated: %s)" % [
+			BuildingCatalog.facing_label(facing),
+			_port_names(avail_service),
+			_port_names(int(building.get("service_mask", 0))),
+		],
 	]
 	if simulation.power_lines.has(cell):
-		lines.append("Overhead HV power line crossing present.")
-	if kind == "landing_pad":
+		lines.append("Overhead HV power line crossing present (demolish removes line first).")
+	if building["kind"] == "landing_pad":
 		var delivery := simulation.delivery_for_cell(cell)
 		if not delivery.is_empty():
 			var next_t := simulation.time_to_next_delivery(int(building["id"]))
@@ -414,19 +670,20 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 				simulation.supplies, ColonySimulation.SUPPLY_DELIVERY_UNIT
 			])
 	lines.append("")
-	if p_idx >= 0 and p_idx < simulation.power_networks.size():
-		var p_net: Dictionary = simulation.power_networks[p_idx]
-		lines.append("Power grid: %.0f / %.0f" % [float(p_net["supply"]), float(p_net["demand"])])
-	lines.append("Service corridor (supply / demand):")
-	lines.append("Water: %.0f/%.0f  |  O2: %.0f/%.0f  |  Heat: %.0f/%.0f" % [
-		network["supply"]["water"], network["demand"]["water"],
-		network["supply"]["oxygen"], network["demand"]["oxygen"],
-		network["supply"]["heat"], network["demand"]["heat"]
+	lines.append("Power grid (supply / demand):")
+	lines.append("Power: %.0f/%.0f  (%s)" % [
+		float(pnet["supply"]), float(pnet["demand"]),
+		"nominal" if bool(pnet["powered"]) else "overloaded / unpowered"
 	])
-	var shortages: Array[String] = network["shortages"]
-	lines.append("Shortage: " + ("none" if shortages.is_empty() else ", ".join(shortages)))
-	if "Crew access" in shortages:
-		lines.append("Tip: Connect a Service Connector, Connection tunnel or 4-Way adapter to a supplied Habitat.")
-	elif "Power" in shortages:
-		lines.append("Tip: Run a Power line or connect to a powered module.")
+	lines.append("Service corridor (supply / demand):")
+	lines.append("Water: %.0f/%.0f   |   Oxygen: %.0f/%.0f" % [
+		snet["supply"]["water"], snet["demand"]["water"],
+		snet["supply"]["oxygen"], snet["demand"]["oxygen"]
+	])
+	lines.append("Heat: %.0f/%.0f   |   Crew access: %s" % [
+		snet["supply"]["heat"], snet["demand"]["heat"],
+		"YES" if bool(building.get("crew_access", false)) else "NO"
+	])
+	var s_shortages: Array[String] = snet["shortages"]
+	lines.append("Service shortage: " + ("none" if s_shortages.is_empty() else ", ".join(s_shortages)))
 	inspector.text = "\n".join(lines)
