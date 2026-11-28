@@ -27,21 +27,47 @@ func _ready() -> void:
 	hud.speed_requested.connect(set_speed)
 	hud.restart_requested.connect(restart)
 	hud.camera_requested.connect(camera_command)
+	hud.focus_cell_requested.connect(focus_cell)
+	hud.world_pan_requested.connect(pan_camera_to_world)
+	hud.demolish_cell_requested.connect(_demolish_specific_cell)
 	simulation.changed.connect(refresh)
-	simulation.notification.connect(func(message: String): hud.event_log.text = message)
+	simulation.notification.connect(func(message: String):
+		hud.show_notification(message, simulation, paused)
+	)
 	refresh()
 
 
 func _process(delta: float) -> void:
 	advance(delta)
-	var point: Variant = ground_point(get_viewport().get_mouse_position())
+	_sync_camera_radar()
+	var mouse_pos := get_viewport().get_mouse_position()
+	var point: Variant = ground_point(mouse_pos)
 	var over_ui := get_viewport().gui_get_hovered_control() != null
 	if point == null or tool.is_empty() or over_ui:
 		site.preview.visible = false
+		site.hide_preview_links()
+		hud.hide_cursor_hint()
 		return
 	var cell := LunarSite.world_cell(point)
-	var valid := tool_error(cell).is_empty()
-	site.show_preview(cell, valid, simulation.is_inside(cell))
+	var inside := simulation.is_inside(cell)
+	var err := tool_error(cell)
+	var valid := err.is_empty()
+	site.show_preview(cell, valid, inside)
+	var is_building_tool := BuildingCatalog.DATA.has(tool)
+	site.show_preview_links(cell, simulation, inside and valid and is_building_tool)
+	if inside and not valid:
+		hud.show_cursor_hint(mouse_pos, err)
+	else:
+		hud.hide_cursor_hint()
+
+
+func _sync_camera_radar() -> void:
+	if camera_rig == null or hud == null:
+		return
+	var vp := get_viewport()
+	if vp == null:
+		return
+	hud.update_camera_quad(camera_rig.ground_view_quad(vp.get_visible_rect().size))
 
 
 func advance(delta: float) -> void:
@@ -90,6 +116,8 @@ func _unhandled_input(event: InputEvent) -> void:
 		set_speed(2)
 	elif event.is_action_pressed("speed_four"):
 		set_speed(4)
+	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_M:
+		hud.toggle_overhead_map()
 	elif event.is_action_pressed("ui_cancel"):
 		if tool.is_empty():
 			clear_selection()
@@ -119,18 +147,43 @@ func activate_cell(cell: Vector2i) -> void:
 		selected = cell
 		site.set_selection(selected, simulation.buildings.has(selected))
 		hud.inspect(simulation, selected)
+		hud.overhead_map.update_map(simulation, selected, paused)
+
+
+func _demolish_specific_cell(cell: Vector2i) -> void:
+	if simulation.demolish(cell) and selected == cell:
+		clear_selection()
+
+
+func focus_cell(cell: Vector2i) -> void:
+	if not simulation.is_inside(cell):
+		return
+	var pos := LunarSite.cell_position(cell)
+	camera_rig.focus_world(Vector2(pos.x, pos.z))
+	selected = cell
+	site.set_selection(selected, simulation.buildings.has(selected))
+	hud.inspect(simulation, selected)
+	hud.overhead_map.update_map(simulation, selected, paused)
+	_sync_camera_radar()
+
+
+func pan_camera_to_world(world_xz: Vector2) -> void:
+	camera_rig.focus_world(world_xz)
+	_sync_camera_radar()
 
 
 func clear_selection() -> void:
 	selected = Vector2i(999, 999)
 	site.set_selection(selected, false)
 	hud.inspect(simulation, selected)
+	hud.overhead_map.update_map(simulation, selected, paused)
 
 
 func select_tool(kind: String) -> void:
 	tool = kind
 	hud.set_tool(kind)
 	site.preview.visible = false
+	site.hide_preview_links()
 	site.set_overlay(not kind.is_empty())
 
 
@@ -171,9 +224,13 @@ func camera_command(command: String) -> void:
 			camera_rig.zoom(-1)
 		"Zoom -":
 			camera_rig.zoom(1)
+		"Home":
+			camera_rig.reset_view()
+	_sync_camera_radar()
 
 
 func refresh() -> void:
 	site.synchronize(simulation)
 	site.set_selection(selected, simulation.buildings.has(selected))
 	hud.update_state(simulation, paused, speed, selected)
+	_sync_camera_radar()
