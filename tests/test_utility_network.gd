@@ -295,7 +295,7 @@ func test_deterministic_order_and_cycle_convergence() -> void:
 func test_upstream_cause_diagnostics_and_isolation() -> void:
 	var sim := ColonySimulation.new()
 	# Trigger lunar night -> verify upstream cause chain identifies solar night -> ice -> life support.
-	sim.day = 21
+	sim.day = ColonySimulation.DAYLIGHT_DAYS + 1
 	sim.recalculate()
 	var hab_net: Dictionary = sim.networks[sim.buildings[Vector2i(-1, 0)]["network"]]
 	var joined_causes := " | ".join(hab_net["causes"])
