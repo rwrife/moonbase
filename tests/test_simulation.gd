@@ -14,8 +14,9 @@ func _init() -> void:
 	test_grading_and_landmarks()
 	test_landing_pad_deliveries()
 	test_structure_states_and_serialization()
+	test_storage_structures()
 	if failures == 0:
-		print("PASS: placement, standardized connectors, power lines, topology, cascades, economy, charter, determinism, grading, deliveries and states")
+		print("PASS: placement, standardized connectors, power lines, topology, cascades, economy, charter, determinism, grading, deliveries, states and storage")
 	quit(1 if failures else 0)
 
 
@@ -464,3 +465,64 @@ func test_structure_states_and_serialization() -> void:
 	check(migrated.import_state(legacy_v1), "Legacy v1 save must import cleanly")
 	check(migrated.buildings[Vector2i(0, 0)]["kind"] == "tunnel",
 		"Legacy 'link' must migrate to 'tunnel'")
+
+
+func test_storage_structures() -> void:
+	var sim := ColonySimulation.new()
+	# Place battery (on power port), water_tank and oxygen_tank (chained on service corridor).
+	var batt_cell := Vector2i(1, 1)
+	var water_cell := Vector2i(1, 0)
+	var o2_cell := Vector2i(2, 0)
+	check(sim.place("battery", batt_cell), "Battery bank must be buildable adjacent to solar")
+	check(sim.place("water_tank", water_cell), "Water tank farm must be buildable on service corridor")
+	check(sim.place("oxygen_tank", o2_cell), "Oxygen reserve must chain behind water tank")
+
+	# Starter colony has surplus power (+3), water (+6), and oxygen (+10) in daylight -> all three charge.
+	check(int(sim.buildings[batt_cell]["storage_flow"]) == 1,
+		"Battery bank must report charging (+1) during daylight power surplus")
+	check(int(sim.buildings[water_cell]["storage_flow"]) == 1,
+		"Water tank farm must report charging (+1) during water surplus")
+	check(int(sim.buildings[o2_cell]["storage_flow"]) == 1,
+		"Oxygen reserve must report charging (+1) during oxygen surplus")
+
+	# Advance 2 days so reserves accumulate.
+	sim.tick()
+	sim.tick()
+	var batt_stored := float(sim.buildings[batt_cell]["stored"].get("power", 0.0))
+	var water_stored := float(sim.buildings[water_cell]["stored"].get("water", 0.0))
+	var o2_stored := float(sim.buildings[o2_cell]["stored"].get("oxygen", 0.0))
+	check(batt_stored > 0.0 and water_stored > 0.0 and o2_stored > 0.0,
+		"Storage structures must accumulate reserves during surplus ticks")
+	check(is_equal_approx(float(sim.buildings[batt_cell]["storage_fill"]), batt_stored / 60.0),
+		"Battery storage_fill must match authoritative stored / capacity")
+
+	# Switch to lunar night (solar offline -> battery discharges to sustain starter habitats).
+	sim.day = ColonySimulation.DAYLIGHT_DAYS + 1
+	sim.set_building_stored(batt_cell, "power", 30.0)
+	check(int(sim.buildings[batt_cell]["storage_flow"]) == -1,
+		"Battery bank must report discharging (-1) during lunar night")
+	check(sim.safe_crew == 8,
+		"Charged battery bank must sustain starter crew through lunar night")
+
+	# Full storage with no demand shortage must report idle (0).
+	sim.day = 1
+	sim.set_building_stored(batt_cell, "power", 60.0)
+	check(is_equal_approx(float(sim.buildings[batt_cell]["storage_fill"]), 1.0)
+		and int(sim.buildings[batt_cell]["storage_flow"]) == 0,
+		"Full battery bank must report fill=1.0 and idle flow (0)")
+
+	# Isolated or damaged storage must stop flow (0).
+	sim.set_building_stored(batt_cell, "power", 20.0)
+	sim.set_building_condition(batt_cell, ColonySimulation.CONDITION_DAMAGED)
+	check(int(sim.buildings[batt_cell]["storage_flow"]) == 0 and not bool(sim.buildings[batt_cell]["active"]),
+		"Damaged storage structure must report offline and zero flow")
+	sim.set_building_condition(batt_cell, ColonySimulation.CONDITION_OPERATIONAL)
+
+	# Save/load round-trip preserves stored quantities and recomputes fill/flow.
+	var snap := sim.export_state()
+	var restored := ColonySimulation.new()
+	check(restored.import_state(snap), "Storage state export/import must succeed")
+	check(is_equal_approx(float(restored.buildings[batt_cell]["stored"].get("power", 0.0)), 20.0),
+		"Save/load must preserve battery stored quantity")
+	check(is_equal_approx(float(restored.buildings[batt_cell]["storage_fill"]), 20.0 / 60.0),
+		"Save/load must restore storage_fill ratio")

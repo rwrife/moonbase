@@ -39,6 +39,7 @@ func run() -> void:
 	check_module_visuals(game)
 	check_day_night_fade(game)
 	check_connectors_and_power_lines_visuals(game)
+	check_storage_structures_visuals(game)
 	check_structure_states(game)
 	await check_landing_pad_and_supply_ships(game)
 	await check_capcom_hud_and_overhead_map(game)
@@ -350,6 +351,104 @@ func check_day_night_fade(game: ColonyGame) -> void:
 		prev_energy = energy
 	check(is_equal_approx(game.site.sun.light_energy, LunarSite.DAY_ENERGY),
 		"Dawn transition must settle back at full daylight energy")
+	game.restart()
+
+
+func check_storage_structures_visuals(game: ColonyGame) -> void:
+	for kind in ["battery", "water_tank", "oxygen_tank"]:
+		var model := LunarModule.new()
+		game.site.add_child(model)
+		model.build(kind)
+		model.set_active(true)
+		check(model.storage_segments.size() == 6 and model.storage_gauge_bar != null
+			and model.storage_gauge_pointer != null,
+			"Storage structure must expose segmented gauge, physical bar, and pointer: " + kind)
+		check(model.flow_lamps.size() >= 4 and model.lamps.size() > 0 and model.mechanism != null,
+			"Storage structure must have flow lamps, telemetry lamps, and mechanism: " + kind)
+		check(model.work_light != null and model.work_light.visible,
+			"Active storage structure must enable service light: " + kind)
+
+		# Footprint and minimum height across all 4 facings and connector states.
+		for f in range(4):
+			model.set_facing(f)
+			model.set_connections(15, 15)
+			var bounds := module_bounds(model, model)
+			check(_fits_cell(bounds), "Storage structure must fit cell bounds at facing %d: %s" % [f, kind])
+			check(bounds.size.y >= 1.7, "Storage structure must meet >= 1.7m height rule: " + kind)
+
+		# Fill level indicator matches authoritative quantity with non-color cues (bar scale + pointer Y + segments).
+		model.set_storage_state(0.0, 0)
+		var empty_ptr_y := model.storage_gauge_pointer.position.y
+		var empty_bar_sy := model.storage_gauge_bar.scale.y
+		var empty_lit := model.storage_segments.filter(func(s: MeshInstance3D): return s.material_override == model.lit).size()
+
+		model.set_storage_state(0.5, 0)
+		var half_ptr_y := model.storage_gauge_pointer.position.y
+		var half_bar_sy := model.storage_gauge_bar.scale.y
+		var half_lit := model.storage_segments.filter(func(s: MeshInstance3D): return s.material_override == model.lit).size()
+
+		model.set_storage_state(1.0, 0)
+		var full_ptr_y := model.storage_gauge_pointer.position.y
+		var full_bar_sy := model.storage_gauge_bar.scale.y
+		var full_lit := model.storage_segments.filter(func(s: MeshInstance3D): return s.material_override == model.lit).size()
+
+		check(empty_lit == 0 and half_lit == 3 and full_lit == 6,
+			"Lit gauge segments must match 0%%/50%%/100%% fill: " + kind)
+		check(empty_ptr_y < half_ptr_y and half_ptr_y < full_ptr_y,
+			"Physical gauge pointer height must rise monotonically without relying on color: " + kind)
+		check(empty_bar_sy < half_bar_sy and half_bar_sy < full_bar_sy,
+			"Physical gauge bar scale must grow monotonically from empty to full: " + kind)
+
+		# Flow animation direction reverses between charging (+1) and discharging (-1) and stops when idle (0) or offline.
+		model.set_storage_state(0.5, 1)
+		var charge_t0 := model.flow_time
+		model.advance(0.25)
+		var charge_t1 := model.flow_time
+		var charge_lit := model.flow_lamps.filter(func(l: MeshInstance3D): return l.material_override == model.lit).size()
+		check(charge_t1 > charge_t0 and charge_lit > 0,
+			"Charging storage must advance flow wave inward with lit lamps: " + kind)
+
+		model.set_storage_state(0.5, -1)
+		model.advance(0.25)
+		var discharge_t := model.flow_time
+		var discharge_lit := model.flow_lamps.filter(func(l: MeshInstance3D): return l.material_override == model.warn_lit).size()
+		check(discharge_t < charge_t1 and discharge_lit > 0,
+			"Discharging storage must reverse flow direction and switch to discharge lamps: " + kind)
+
+		model.set_storage_state(0.5, 0)
+		var idle_t := model.flow_time
+		model.advance(0.25)
+		check(is_equal_approx(model.flow_time, idle_t),
+			"Idle storage must stop flow animation: " + kind)
+		check(model.flow_lamps.all(func(l: MeshInstance3D): return l.material_override == model.unlit),
+			"Idle storage must turn off flow lamps: " + kind)
+
+		model.set_storage_state(0.5, 1)
+		model.set_active(false)
+		var offline_t := model.flow_time
+		model.advance(0.25)
+		check(is_equal_approx(model.flow_time, offline_t) and not model.work_light.visible,
+			"Offline storage must freeze flow animation and disable service light: " + kind)
+		check(model.flow_lamps.all(func(l: MeshInstance3D): return l.material_override == model.unlit),
+			"Offline storage must turn off flow lamps: " + kind)
+		model.free()
+
+	# Live scene & HUD integration: place battery, verify fill/flow sync, pause freeze, and inspector text.
+	var batt_cell := Vector2i(1, 1)
+	check(game.simulation.place("battery", batt_cell), "Scene must allow placing battery bank")
+	var batt_model: LunarModule = game.site.models[batt_cell]
+	check(batt_model.storage_flow == 1, "Placed battery in daylight surplus must sync charging flow")
+	game.simulation.set_building_stored(batt_cell, "power", 30.0)
+	check(is_equal_approx(batt_model.storage_fill, 0.5), "Scene must sync authoritative storage fill to module")
+	game.activate_cell(batt_cell)
+	check("Battery bank" in game.hud.inspector.text and "Reserve: 30.0 / 60 power (50%)" in game.hud.inspector.text
+		and "Flow: CHARGING" in game.hud.inspector.text,
+		"Inspector must display battery reserve quantity and flow state")
+	game.toggle_pause()
+	var paused_flow := batt_model.flow_time
+	game.advance(0.25)
+	check(is_equal_approx(batt_model.flow_time, paused_flow), "Pause must freeze storage flow animation")
+	game.toggle_pause()
 	game.restart()
 
 

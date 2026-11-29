@@ -44,9 +44,9 @@ const SHORT_NAMES: Dictionary = {
 	"reactor": "Reactor",
 	"battery": "Battery",
 	"ice": "Ice Drill",
-	"water_tank": "Water Tank",
+	"water_tank": "H2O Tank",
 	"oxygen": "Life Sup",
-	"oxygen_tank": "O2 Reserve",
+	"oxygen_tank": "O2 Tank",
 	"lab": "Sci Lab",
 	"mine": "Refinery",
 	"landing_pad": "Pad",
@@ -161,7 +161,7 @@ func _ready() -> void:
 
 	# Visual building card deck
 	cards_row = HBoxContainer.new()
-	cards_row.add_theme_constant_override("separation", 5)
+	cards_row.add_theme_constant_override("separation", 4)
 	root_box.add_child(cards_row)
 
 	for kind in BuildingCatalog.ORDER:
@@ -286,8 +286,8 @@ class BuildCardButton extends Button:
 		text = ""
 		toggle_mode = true
 		focus_mode = Control.FOCUS_NONE
-		custom_minimum_size = Vector2(86, 68)
-		CapcomTheme.style_button(self, col, 4, 4, 7)
+		custom_minimum_size = Vector2(78, 66)
+		CapcomTheme.style_button(self, col, 3, 4, 7)
 
 	func set_recommended(value: bool) -> void:
 		if recommended != value:
