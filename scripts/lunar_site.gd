@@ -444,6 +444,10 @@ func synchronize(simulation: ColonySimulation) -> void:
 			float(building.get("repair_progress", 1.0))
 		)
 		model.set_active(building["active"])
+		model.set_storage_state(
+			float(building.get("storage_fill", 0.0)),
+			int(building.get("storage_flow", 0))
+		)
 		if building["kind"] == "landing_pad":
 			if not landers.has(cell):
 				_create_lander(cell)

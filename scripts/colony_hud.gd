@@ -550,6 +550,11 @@ func _module_outputs(building: Dictionary, data: Dictionary, simulation: ColonyS
 			outputs.append("Service corridor + power bus")
 		"power_line":
 			outputs.append("HV power transmission")
+	for utility in ["power", "water", "oxygen", "heat"]:
+		var cap := float(data.get(utility + "_storage", 0.0))
+		if cap > 0.0:
+			var rate := float(data.get(utility + "_discharge_rate", cap))
+			outputs.append("%.0f %s reserve (%.0f/d)" % [cap, utility, rate])
 	return "None" if outputs.is_empty() else ", ".join(outputs)
 
 
@@ -656,6 +661,22 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	]
 	if simulation.power_lines.has(cell):
 		lines.append("Overhead HV power line crossing present (demolish removes line first).")
+	var storage_layer := str(building.get("storage_layer", ""))
+	var storage_cap := float(building.get("storage_capacity", 0.0))
+	if not storage_layer.is_empty() and storage_cap > 0.0:
+		var stored_dict: Variant = building.get("stored", {})
+		var cur_stored := float((stored_dict as Dictionary).get(storage_layer, 0.0)) if stored_dict is Dictionary else 0.0
+		var fill_pct := clampf(float(building.get("storage_fill", 0.0)), 0.0, 1.0) * 100.0
+		var flow := int(building.get("storage_flow", 0))
+		var flow_label := (
+			"OFFLINE" if not bool(building.get("active", false)) else
+			"CHARGING" if flow > 0 else
+			"DISCHARGING" if flow < 0 else
+			"IDLE"
+		)
+		lines.append("Reserve: %.1f / %.0f %s (%.0f%%)  |  Flow: %s" % [
+			cur_stored, storage_cap, storage_layer, fill_pct, flow_label
+		])
 	if building["kind"] == "landing_pad":
 		var delivery := simulation.delivery_for_cell(cell)
 		if not delivery.is_empty():
