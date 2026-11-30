@@ -75,7 +75,8 @@ const DATA: Dictionary = {
 		"color": Color(0.32, 0.76, 0.85),
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_S, DIR_E, DIR_W],
-		"description": "10 water using 3 power (1-port terminal). Requires a frosted ice tile."
+		"requires_survey": true,
+		"description": "10 water using 3 power (1-port terminal). Requires a surveyed water-ice deposit."
 	},
 	"oxygen": {
 		"name": "Life support", "cost": 220, "upkeep": 2,
@@ -91,7 +92,8 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S, DIR_N],
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
 		"requires_crew_access": true,
-		"description": "1 science/day (2-port chainable). Requires power and service-corridor crew access."
+		"prospect_radius": 5,
+		"description": "1 science/day and R=5 prospecting range (2-port chainable). Requires power and service-corridor crew access."
 	},
 	"mine": {
 		"name": "Regolith refinery", "cost": 280, "upkeep": 3, "power_use": 5,

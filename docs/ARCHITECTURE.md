@@ -31,7 +31,7 @@ scripts/
   lunar_module.gd               # Spacecraft-style procedural hardware and shared build/damage/repair/active states
   supply_lander.gd              # Original SELENE supply lander driven by authoritative delivery state
   lunar_terrain.gd              # CPU heightfield, craters, grading and GPU textures
-  site_survey.gd                # Immovable landmark craters/boulders and blocked cells
+  site_survey.gd                # Immovable landmarks, seeded subsurface resource map, survey radius and flag styles
 shaders/
   regolith.gdshader             # Displaced regolith, self-shadowing, grading and build overlay
   module_surface.gdshader       # Quilted thermal blankets and photovoltaic cell detail
@@ -39,6 +39,8 @@ shaders/
   colony_hud.gd                 # Presentation and command signals
 tests/
   test_simulation.gd           # Headless behavioral tests
+  test_utility_network.gd      # Headless layered utility network solver tests
+  test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
