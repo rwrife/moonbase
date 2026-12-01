@@ -5,16 +5,22 @@ const SURFACE_SHADER := preload("res://shaders/module_surface.gdshader")
 const DUST_COLOR := Color(0.23, 0.22, 0.20)
 const SERVICE_PORT_Y := 0.78
 const POWER_PORT_Y := 0.28
+const RADIATOR_STOWED_YAW := 0.0
+const RADIATOR_STOWED_CANT := 0.48
+const RADIATOR_FEATHER_SWEEP := 0.22
 
 var active := false
 var operating_time := 0.0
 var state_time := 0.0
+var heat_load := 0.0
+var radiator_phase := 0.0
 var build_progress := 1.0
 var condition := ColonySimulation.CONDITION_OPERATIONAL
 var repair_progress := 1.0
 var facing := 0
 var service_mask := 0
 var power_mask := 0
+var _radiator_wings: Array[Node3D] = []
 
 var foundation_root: Node3D
 var body_root: Node3D
@@ -135,6 +141,8 @@ func build(kind: String) -> void:
 			_processing_module(canonical)
 		"reactor":
 			_reactor()
+		"radiator":
+			_radiator_array()
 		"mine":
 			_refinery()
 		"landing_pad":
@@ -185,6 +193,37 @@ func set_facing(new_facing: int) -> void:
 	if body_root != null:
 		body_root.rotation_degrees.y = deg
 	_apply_connection_visuals()
+	_apply_radiator_pose()
+
+
+func set_heat_load(load: float) -> void:
+	heat_load = clampf(load, 0.0, 1.0)
+
+
+func _sun_edge_on_yaw() -> float:
+	var sun_euler := Vector3(
+		deg_to_rad(LunarSite.SUN_ROTATION.x),
+		deg_to_rad(LunarSite.SUN_ROTATION.y),
+		deg_to_rad(LunarSite.SUN_ROTATION.z)
+	)
+	var sun_dir := -Basis.from_euler(sun_euler).z
+	var world_yaw := atan2(-sun_dir.z, sun_dir.x)
+	return wrapf(world_yaw - deg_to_rad(float(facing) * 90.0), -PI, PI)
+
+
+func _apply_radiator_pose() -> void:
+	if str(get_meta("kind", "")) != "radiator" or mechanism == null:
+		return
+	var deployed := active and _is_operational_visual()
+	if deployed:
+		mechanism.rotation.y = _sun_edge_on_yaw() + sin(radiator_phase) * RADIATOR_FEATHER_SWEEP
+		for wing in _radiator_wings:
+			wing.rotation.y = 0.0
+	else:
+		mechanism.rotation.y = RADIATOR_STOWED_YAW
+		for i in range(_radiator_wings.size()):
+			var side := -1.0 if i == 0 else 1.0
+			_radiator_wings[i].rotation.y = side * RADIATOR_STOWED_CANT
 
 
 func set_connections(new_service_mask: int, new_power_mask: int) -> void:
@@ -331,6 +370,7 @@ func _apply_visual_state(reset_lamps: bool) -> void:
 			lamp.material_override = lit if operational_active else unlit
 		for i in range(warning_lamps.size()):
 			warning_lamps[i].material_override = warn_lit if (damaged and i == 0) else warn_unlit
+	_apply_radiator_pose()
 
 
 func _update_surface_wear(wear: float) -> void:
@@ -407,8 +447,13 @@ func advance(delta: float) -> void:
 				mechanism.rotation.x = operating_time * 1.8
 			"landing_pad":
 				mechanism.rotation.y = sin(operating_time * 0.55) * 0.85
+			"radiator":
+				var load_rate := lerpf(0.35, 2.2, heat_load)
+				radiator_phase += delta * load_rate
+				_apply_radiator_pose()
+	var lamp_clock := radiator_phase * 1.4 if kind == "radiator" else operating_time * 2.0
 	for i in range(lamps.size()):
-		var on := fposmod(operating_time * 2.0 - float(i) * 0.35, 2.0) < 1.0
+		var on := fposmod(lamp_clock - float(i) * 0.35, 2.0) < 1.0
 		lamps[i].material_override = lit if on else unlit
 
 
@@ -1045,20 +1090,106 @@ func _processing_module(kind: String) -> void:
 		_box(mechanism, Vector3(0.58, 0.08, 0.12), Vector3(0, 0.16, 0), accent)
 
 
+## Shared double-sided spacecraft radiator panel with perimeter frame, heat-pipe ribs,
+## and root coolant header manifold. Built in the local X-Y plane (thin along Z).
+func _radiator_panel(parent: Node3D, at: Vector3, span: float, height: float,
+		thickness: float, tube_count: int, panel_material: Material) -> Node3D:
+	var panel := Node3D.new()
+	panel.name = "RadiatorPanel"
+	panel.position = at
+	parent.add_child(panel)
+	# Double-sided thin radiator surface.
+	_box(panel, Vector3(span, height, thickness), Vector3.ZERO, panel_material)
+	# Perimeter structural frame rails.
+	var frame_t := thickness + 0.018
+	var rail_w := 0.035
+	_box(panel, Vector3(span + 0.02, rail_w, frame_t), Vector3(0, height * 0.5, 0), silver)
+	_box(panel, Vector3(span + 0.02, rail_w, frame_t), Vector3(0, -height * 0.5, 0), silver)
+	for sx in [-span * 0.5, span * 0.5]:
+		_box(panel, Vector3(rail_w, height + rail_w, frame_t), Vector3(sx, 0, 0), silver)
+	# Parallel vertical heat-pipe ribs visible on both faces.
+	var rib_t := thickness + 0.024
+	var rib_count := maxi(2, tube_count)
+	for i in range(rib_count):
+		var frac := float(i) / float(rib_count - 1)
+		var rx := lerpf(-span * 0.44, span * 0.44, frac)
+		_box(panel, Vector3(0.028, height - 0.06, rib_t), Vector3(rx, 0, 0), silver)
+	# Root coolant header manifold bar along the lower edge.
+	var header := _cylinder(panel, 0.036, span, Vector3(0, -height * 0.5 + 0.03, 0), silver)
+	header.rotation_degrees.z = 90
+	for mx in [-span * 0.28, span * 0.28]:
+		var collar := _cylinder(panel, 0.044, 0.05, Vector3(mx, -height * 0.5 + 0.03, 0), accent)
+		collar.rotation_degrees.z = 90
+	return panel
+
+
 func _reactor() -> void:
 	_cylinder(body_root, 0.53, 1.45, Vector3(0, 1.17, -0.12), gold)
 	for y in [0.55, 1.18, 1.86]:
 		_cylinder(body_root, 0.57, 0.09, Vector3(0, y, -0.12), silver)
 	_cylinder(body_root, 0.53, 0.25, Vector3(0, 2.01, -0.12), white, 0.6)
 	for x in [-0.86, 0.86]:
-		_box(body_root, Vector3(0.09, 1.6, 1.65), Vector3(x, 1.24, -0.03), dark)
-		for z in [-0.8, -0.6, -0.4, -0.2, 0.0, 0.2, 0.4, 0.6, 0.8]:
-			_box(body_root, Vector3(0.13, 1.5, 0.035), Vector3(x, 1.24, z - 0.03), silver)
+		var fin := _radiator_panel(body_root, Vector3(x, 1.24, -0.03), 1.62, 1.56, 0.055, 8, dark)
+		fin.rotation_degrees.y = 90.0
 		for y in [0.57, 1.96]:
 			_strut(body_root, Vector3(0, y, -0.12), Vector3(x, y, -0.12), 0.035, silver)
 	_equipment_box(Vector3(0, 0.64, 0.77), Vector3(0.95, 0.4, 0.3))
 	_label("FISSION / KEEP CLEAR", Vector3(0, 0.7, 0.94), 19)
 	_lamp_strip(Vector3(-0.3, 0.5, 0.94), 6, Vector3(0.12, 0, 0))
+
+
+func _radiator_array() -> void:
+	# Central coolant manifold pedestal and rotary mast base.
+	_cylinder(body_root, 0.34, 0.60, Vector3(0, 0.68, 0), gold)
+	for y in [0.42, 0.70, 0.96]:
+		_cylinder(body_root, 0.37, 0.06, Vector3(0, y, 0), silver)
+	_cylinder(body_root, 0.22, 0.22, Vector3(0, 1.07, 0), silver, 0.84)
+	# Twin lateral coolant accumulator tanks with isolation valves.
+	for x in [-0.56, 0.56]:
+		_cylinder(body_root, 0.14, 0.52, Vector3(x, 0.66, -0.18), white)
+		for y in [0.48, 0.84]:
+			_cylinder(body_root, 0.15, 0.035, Vector3(x, y, -0.18), silver)
+		_strut(body_root, Vector3(x, 0.84, -0.18), Vector3(x * 0.45, 0.84, 0.0), 0.028, silver)
+		_strut(body_root, Vector3(x, 0.50, -0.18), Vector3(x * 0.45, 0.50, 0.0), 0.028, accent)
+		_valve(Vector3(x, 0.66, -0.02))
+	# Flex coolant hoses routing from the central manifold to all four cardinal socket sides.
+	for z_sign in [-1.0, 1.0]:
+		for ox in [-0.16, 0.16]:
+			_strut(body_root, Vector3(ox, 0.56, z_sign * 0.28), Vector3(ox * 1.15, 0.62, z_sign * 0.88), 0.026, dark)
+			_box(body_root, Vector3(0.065, 0.065, 0.06), Vector3(ox * 1.15, 0.62, z_sign * 0.86), accent)
+	for x_sign in [-1.0, 1.0]:
+		for oz in [-0.12, 0.12]:
+			_strut(body_root, Vector3(x_sign * 0.30, 0.54, oz), Vector3(x_sign * 0.90, 0.34, oz), 0.026, dark)
+			_box(body_root, Vector3(0.06, 0.065, 0.065), Vector3(x_sign * 0.88, 0.34, oz), accent)
+	# Front-left equipment box, front-right SELENE RAD-01 telemetry shroud, and coolant-loop lamps.
+	_equipment_box(Vector3(-0.62, 0.66, 0.66), Vector3(0.42, 0.34, 0.24))
+	_box(body_root, Vector3(0.46, 0.34, 0.22), Vector3(0.62, 0.66, 0.66), white)
+	_box(body_root, Vector3(0.40, 0.28, 0.02), Vector3(0.62, 0.66, 0.775), silver)
+	_label("SELENE\nRAD-01", Vector3(0.62, 0.70, 0.795), 18)
+	_lamp_strip(Vector3(0.47, 0.53, 0.795), 4, Vector3(0.10, 0, 0))
+	_lamp_strip(Vector3(-0.72, 0.53, 0.795), 2, Vector3(0.18, 0, 0))
+
+	# Rotary sun-feathering mast and double-sided white vertical radiator wings (clears y <= 1.05 sleeves).
+	mechanism = Node3D.new()
+	mechanism.name = "RadiatorWingAssembly"
+	mechanism.position = Vector3(0, 1.72, 0)
+	body_root.add_child(mechanism)
+	_cylinder(mechanism, 0.08, 1.24, Vector3.ZERO, silver)
+	_cylinder(mechanism, 0.11, 0.08, Vector3(0, 0.64, 0), white, 0.7)
+	_cylinder(mechanism, 0.028, 0.10, Vector3(0, 0.70, 0), dark)
+	# Root coolant manifold cross-pipe and rotary flex bypass hoses.
+	var root_manifold := _cylinder(mechanism, 0.052, 0.34, Vector3(0, -0.56, 0), silver)
+	root_manifold.rotation_degrees.z = 90
+	for sx in [-0.14, 0.14]:
+		_strut(mechanism, Vector3(sx, -0.56, 0), Vector3(sx * 0.55, -0.64, 0), 0.026, dark)
+	_radiator_wings.clear()
+	for side in [-1.0, 1.0]:
+		var wing_pivot := Node3D.new()
+		wing_pivot.name = "RadiatorWing_%s" % ("L" if side < 0.0 else "R")
+		wing_pivot.position = Vector3(side * 0.11, 0.0, 0.0)
+		mechanism.add_child(wing_pivot)
+		_radiator_panel(wing_pivot, Vector3(side * 0.43, 0.0, 0.0), 0.82, 1.16, 0.032, 6, white)
+		_radiator_wings.append(wing_pivot)
 
 
 func _refinery() -> void:

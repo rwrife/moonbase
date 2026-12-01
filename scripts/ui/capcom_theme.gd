@@ -157,6 +157,16 @@ static func draw_icon(canvas: CanvasItem, kind: String, center: Vector2,
 				var p1 := center + Vector2(cos(a), sin(a)) * (r * 0.36)
 				var p2 := center + Vector2(cos(a), sin(a)) * (r * 0.74)
 				canvas.draw_line(p1, p2, color, 2.6, true)
+		"radiator":
+			canvas.draw_line(center + Vector2(0, -r * 0.80), center + Vector2(0, r * 0.80), color, 2.2, true)
+			var left_wing := Rect2(center + Vector2(-r * 0.86, -r * 0.56), Vector2(r * 0.68, r * 1.12))
+			var right_wing := Rect2(center + Vector2(r * 0.18, -r * 0.56), Vector2(r * 0.68, r * 1.12))
+			canvas.draw_rect(left_wing, color * Color(1, 1, 1, 0.22), true)
+			canvas.draw_rect(right_wing, color * Color(1, 1, 1, 0.22), true)
+			canvas.draw_rect(left_wing, color, false, 1.8)
+			canvas.draw_rect(right_wing, color, false, 1.8)
+			canvas.draw_line(center + Vector2(-r * 0.52, -r * 0.56), center + Vector2(-r * 0.52, r * 0.56), color, 1.2)
+			canvas.draw_line(center + Vector2(r * 0.52, -r * 0.56), center + Vector2(r * 0.52, r * 0.56), color, 1.2)
 		"ice":
 			var tri := PackedVector2Array([
 				center + Vector2(-r * 0.55, -r * 0.55),

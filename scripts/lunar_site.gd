@@ -443,6 +443,7 @@ func synchronize(simulation: ColonySimulation) -> void:
 			str(building.get("condition", ColonySimulation.CONDITION_OPERATIONAL)),
 			float(building.get("repair_progress", 1.0))
 		)
+		model.set_heat_load(float(building.get("heat_load", 0.0)))
 		model.set_active(building["active"])
 		if building["kind"] == "landing_pad":
 			if not landers.has(cell):

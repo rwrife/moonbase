@@ -544,6 +544,11 @@ func _module_outputs(building: Dictionary, data: Dictionary, simulation: ColonyS
 				ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MIN,
 				ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MAX
 			])
+		"radiator":
+			var cap := float(data.get("heat_rejection", 0.0))
+			var rejected := float(building.get("heat_rejected", 0.0))
+			var load_pct := float(building.get("heat_load", 0.0)) * 100.0
+			outputs.append("-%.1f/%.0f heat rejected (%.0f%% load)" % [rejected, cap, load_pct])
 		"support_hub":
 			outputs.append("4-way service hub + HV power bus")
 		"tunnel":

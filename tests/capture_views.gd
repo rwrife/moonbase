@@ -103,4 +103,24 @@ func run() -> void:
 	game.simulation.recalculate()
 	game.refresh()
 	await shoot(game, out + "/structure_states_night.png")
+
+	# Thermal radiator array + reactor consistency captures across all 4 orbits (day and night).
+	game.restart()
+	game.hud.visible = false
+	game.simulation.place("reactor", Vector2i(0, -1))
+	game.simulation.place("radiator", Vector2i(1, 0))
+	game.simulation.place("radiator", Vector2i(2, 0))
+	game.advance(0.25)
+	camera.position = Vector3(1.15, 0, -0.5)
+	camera.camera.size = 14
+	for orbit in [45, 135, 225, 315]:
+		camera.rotation_degrees.y = orbit
+		await shoot(game, out + "/radiator_day_orbit_%d.png" % orbit)
+	game.simulation.day = ColonySimulation.DAYLIGHT_DAYS + 1
+	game.simulation.day_accumulator = 0.0
+	game.simulation.recalculate()
+	game.refresh()
+	for orbit in [45, 135, 225, 315]:
+		camera.rotation_degrees.y = orbit
+		await shoot(game, out + "/radiator_night_orbit_%d.png" % orbit)
 	quit()
