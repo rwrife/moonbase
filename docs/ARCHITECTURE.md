@@ -27,6 +27,7 @@ scripts/
   building_catalog.gd           # Building definitions
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
+  hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
   lunar_site.gd                 # Visual world: terrain meshes, rocks, boulders, modules, landers, lighting
   lunar_module.gd               # Spacecraft-style procedural hardware and shared build/damage/repair/active states
   supply_lander.gd              # Original SELENE supply lander driven by authoritative delivery state
@@ -88,6 +89,16 @@ Every building declares local `service_ports` and `power_ports` in `BuildingCata
 4. **Cause-chain diagnostics:** Network summaries expose `shortages`, `causes` (tracing downstream water/oxygen/heat failures to upstream power/night/damage), `shed_cells`, per-layer `storage`, and estimated `reserve_days`.
 
 Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and interactive isolation controls build on this unified solver in follow-up PRs.
+
+## Forecastable hazards and repair backend
+
+[`HazardSystem`](../scripts/hazard_system.gd) owns seeded, forecastable lunar hazards (`solar_flare`, `meteoroid_impact`, `dust_abrasion`, `equipment_failure`, and reactor `thermal_runaway`) independently of rendering and UI:
+
+- **Seeded determinism and save/load:** RNG seed and 64-bit RNG state serialize as strings in `ColonySimulation.export_state()` / `import_state()`, so save/load never rerolls upcoming forecasts or impact targets.
+- **Sandbox and destructive gating:** Severity (`off`, `low`, `standard`, `high`) defaults to `off` and `destructive_enabled` defaults to `false`, preserving baseline accounting and ensuring destructive impacts are never active before repair/resilience UX is wired.
+- **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
+
+HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
 
 ## Construction and camera
 
