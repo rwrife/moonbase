@@ -211,11 +211,18 @@ static func _migrate_v1_to_v2(v1: Dictionary) -> Dictionary:
 		"next_id": migrated_next_id,
 		"reserve_policy": v1.get("reserve_policy", UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL),
 		"reserve_floor": v1.get("reserve_floor", 0.25),
+		"survey_seed": v1.get("survey_seed", SiteSurvey.DEFAULT_SURVEY_SEED),
+		"next_flag_id": v1.get("next_flag_id", 1),
+		"auto_flag_discoveries": v1.get("auto_flag_discoveries", true),
+		"prospect_radius_bonus": v1.get("prospect_radius_bonus", 0),
 		"graded": v1.get("graded"),
 		"buildings": v1.get("buildings"),
 		"power_lines": v1.get("power_lines", []),
 		"deliveries": v1.get("deliveries", []),
 	}
+	for opt_key in ["surveyed", "prospect_jobs", "flags"]:
+		if v1.has(opt_key):
+			v2[opt_key] = v1[opt_key]
 	return {"ok": true, "state": v2}
 
 
@@ -564,56 +571,67 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 			"cargo_credited": bool(cc_val),
 		})
 
+	var out_state := {
+		"version": CURRENT_VERSION,
+		"colony_id": colony_id,
+		"site_seed": site_seed,
+		"rng": {
+			"seed": str(rng_seed_check["token"]),
+			"state": str(rng_state_check["token"]),
+		},
+		"time": {
+			"day": int(day_check["value"]),
+			"day_accumulator": float(acc_check["value"]),
+		},
+		"resources": {
+			"supplies": float(supplies_check["value"]),
+			"science": float(science_check["value"]),
+			"exports": float(exports_check["value"]),
+			"storage": normalized_storage,
+		},
+		"economy": {
+			"credits": float(credits_check["value"]),
+			"deliveries_completed": int(deliv_done_check["value"]),
+		},
+		"crew": {
+			"morale": float(morale_check["value"]),
+			"health": float(health_check["value"]),
+			"roles": normalized_roles,
+		},
+		"research": {
+			"unlocked": normalized_unlocked,
+			"active": str(active_res),
+			"progress": float(res_prog_check["value"]),
+		},
+		"scenario": {
+			"id": str(scen_id),
+			"charter_complete": bool(charter_val),
+			"flags": normalized_flags["value"],
+			"last_report": str(last_report_val),
+		},
+		"next_id": next_id,
+		"reserve_policy": str(reserve_policy_raw),
+		"reserve_floor": float(reserve_floor_check["value"]),
+		"graded": normalized_graded,
+		"buildings": normalized_buildings,
+		"power_lines": normalized_power_lines,
+		"deliveries": normalized_deliveries,
+	}
+	for opt_key in [
+		"survey_seed", "surveyed", "prospect_jobs", "flags",
+		"next_flag_id", "auto_flag_discoveries", "prospect_radius_bonus",
+	]:
+		if raw.has(opt_key):
+			var v: Variant = raw[opt_key]
+			if v is Array or v is Dictionary:
+				out_state[opt_key] = v.duplicate(true)
+			else:
+				out_state[opt_key] = v
 	return {
 		"ok": true,
 		"error_code": "",
 		"error": "",
-		"state": {
-			"version": CURRENT_VERSION,
-			"colony_id": colony_id,
-			"site_seed": site_seed,
-			"rng": {
-				"seed": str(rng_seed_check["token"]),
-				"state": str(rng_state_check["token"]),
-			},
-			"time": {
-				"day": int(day_check["value"]),
-				"day_accumulator": float(acc_check["value"]),
-			},
-			"resources": {
-				"supplies": float(supplies_check["value"]),
-				"science": float(science_check["value"]),
-				"exports": float(exports_check["value"]),
-				"storage": normalized_storage,
-			},
-			"economy": {
-				"credits": float(credits_check["value"]),
-				"deliveries_completed": int(deliv_done_check["value"]),
-			},
-			"crew": {
-				"morale": float(morale_check["value"]),
-				"health": float(health_check["value"]),
-				"roles": normalized_roles,
-			},
-			"research": {
-				"unlocked": normalized_unlocked,
-				"active": str(active_res),
-				"progress": float(res_prog_check["value"]),
-			},
-			"scenario": {
-				"id": str(scen_id),
-				"charter_complete": bool(charter_val),
-				"flags": normalized_flags["value"],
-				"last_report": str(last_report_val),
-			},
-			"next_id": next_id,
-			"reserve_policy": str(reserve_policy_raw),
-			"reserve_floor": float(reserve_floor_check["value"]),
-			"graded": normalized_graded,
-			"buildings": normalized_buildings,
-			"power_lines": normalized_power_lines,
-			"deliveries": normalized_deliveries,
-		},
+		"state": out_state,
 	}
 
 

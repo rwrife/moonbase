@@ -45,9 +45,9 @@ func test_placement() -> void:
 	check(not sim.place("tunnel", Vector2i(1, 0)), "Unaffordable placement must fail")
 	check(sim.credits == 19, "Unaffordable placement mutated credits")
 	sim.credits = 1800
-	check(sim.place("ice", Vector2i(-4, 0)), "Ice deposit should allow extraction")
+	check(sim.place("ice", Vector2i(-3, 1)), "Surveyed starter ice deposit should allow extraction")
 	check(sim.credits == 1600, "Construction must charge exactly once")
-	check(sim.demolish(Vector2i(-4, 0)), "Demolition should succeed")
+	check(sim.demolish(Vector2i(-3, 1)), "Demolition should succeed")
 	check(sim.credits == 1650, "Demolition must refund 25 percent")
 
 
@@ -145,19 +145,19 @@ func test_standardized_connectors_and_power_lines() -> void:
 
 	# Isolated auto-oriented module snaps when a 4-Way adapter is placed next to it.
 	var snap_sim := ColonySimulation.new()
-	check(snap_sim.place("ice", Vector2i(-4, 2)), "Place isolated ice extractor (default South)")
-	check(int(snap_sim.buildings[Vector2i(-4, 2)]["facing"]) == 0, "Isolated module defaults to South (+Z)")
-	check(snap_sim.place("support_hub", Vector2i(-3, 2)), "Place 4-Way adapter east of isolated module")
-	check(int(snap_sim.buildings[Vector2i(-4, 2)]["facing"]) == 1,
+	check(snap_sim.place("ice", Vector2i(-3, 2)), "Place isolated ice extractor (default South)")
+	check(int(snap_sim.buildings[Vector2i(-3, 2)]["facing"]) == 0, "Isolated module defaults to South (+Z)")
+	check(snap_sim.place("support_hub", Vector2i(-2, 2)), "Place 4-Way adapter east of isolated module")
+	check(int(snap_sim.buildings[Vector2i(-3, 2)]["facing"]) == 1,
 		"Isolated auto-oriented module must turn East to dock with newly placed 4-Way adapter")
-	check(snap_sim.service_connected(Vector2i(-4, 2), Vector2i(-3, 2)),
+	check(snap_sim.service_connected(Vector2i(-3, 2), Vector2i(-2, 2)),
 		"Snapped module must be service-connected to new 4-Way adapter")
 
 	# Manual rotation locks orientation against auto-snapping.
-	check(snap_sim.place("ice", Vector2i(-5, -2), 2), "Place manually rotated North ice extractor")
-	check(not bool(snap_sim.buildings[Vector2i(-5, -2)]["auto_orient"]), "Manual placement must lock auto_orient off")
-	check(snap_sim.place("support_hub", Vector2i(-4, -2)), "Place hub east of manually rotated module")
-	check(int(snap_sim.buildings[Vector2i(-5, -2)]["facing"]) == 2,
+	check(snap_sim.place("ice", Vector2i(-3, -2), 2), "Place manually rotated North ice extractor")
+	check(not bool(snap_sim.buildings[Vector2i(-3, -2)]["auto_orient"]), "Manual placement must lock auto_orient off")
+	check(snap_sim.place("support_hub", Vector2i(-2, -2)), "Place hub east of manually rotated module")
+	check(int(snap_sim.buildings[Vector2i(-3, -2)]["facing"]) == 2,
 		"Manually rotated module must keep its chosen orientation")
 
 
