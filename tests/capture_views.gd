@@ -103,4 +103,30 @@ func run() -> void:
 	game.simulation.recalculate()
 	game.refresh()
 	await shoot(game, out + "/structure_states_night.png")
+
+	# Utility storage showcase: battery bank, water tank farm and oxygen reserve (day + night, all 4 orbits).
+	game.restart()
+	game.hud.visible = false
+	var batt_cell := Vector2i(1, 1)
+	var water_cell := Vector2i(1, 0)
+	var o2_cell := Vector2i(2, 0)
+	game.simulation.place("battery", batt_cell)
+	game.simulation.place("water_tank", water_cell)
+	game.simulation.place("oxygen_tank", o2_cell)
+	game.simulation.set_building_stored(batt_cell, "power", 48.0)
+	game.simulation.set_building_stored(water_cell, "water", 25.0)
+	game.simulation.set_building_stored(o2_cell, "oxygen", 12.0)
+	game.advance(0.2)
+	camera.position = LunarSite.cell_position(water_cell) + Vector3(0.8, 0, 0.6)
+	camera.camera.size = 13
+	for yaw in [45, 135, 225, 315]:
+		camera.rotation_degrees.y = float(yaw)
+		await shoot(game, out + "/storage_day_orbit_%d.png" % yaw)
+	game.simulation.day = ColonySimulation.DAYLIGHT_DAYS + 1
+	game.simulation.recalculate()
+	game.refresh()
+	game.advance(0.2)
+	for yaw in [45, 135, 225, 315]:
+		camera.rotation_degrees.y = float(yaw)
+		await shoot(game, out + "/storage_night_orbit_%d.png" % yaw)
 	quit()

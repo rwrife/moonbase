@@ -9,6 +9,9 @@ const POWER_PORT_Y := 0.28
 var active := false
 var operating_time := 0.0
 var state_time := 0.0
+var flow_time := 0.0
+var storage_fill := 0.0
+var storage_flow := 0
 var build_progress := 1.0
 var condition := ColonySimulation.CONDITION_OPERATIONAL
 var repair_progress := 1.0
@@ -42,6 +45,12 @@ var _port_leds: Dictionary = {}
 var mechanism: Node3D
 var status: MeshInstance3D
 var lamps: Array[MeshInstance3D] = []
+var flow_lamps: Array[MeshInstance3D] = []
+var storage_segments: Array[MeshInstance3D] = []
+var storage_gauge_bar: MeshInstance3D
+var storage_gauge_pointer: Node3D
+var _gauge_track_bottom := 0.0
+var _gauge_track_height := 0.56
 var windows: Array[MeshInstance3D] = []
 var work_light: OmniLight3D
 var silver: StandardMaterial3D
@@ -135,6 +144,12 @@ func build(kind: String) -> void:
 			_processing_module(canonical)
 		"reactor":
 			_reactor()
+		"battery":
+			_battery_bank()
+		"water_tank":
+			_water_tank_farm()
+		"oxygen_tank":
+			_oxygen_reserve()
 		"mine":
 			_refinery()
 		"landing_pad":
@@ -223,6 +238,16 @@ func set_active(value: bool) -> void:
 	active = value
 	_apply_connection_visuals()
 	_apply_visual_state(not active or not was_active)
+
+
+func set_storage_state(fill_ratio: float, flow_direction: int) -> void:
+	var clamped_fill := clampf(fill_ratio, 0.0, 1.0)
+	var clamped_flow := clampi(flow_direction, -1, 1)
+	if is_equal_approx(storage_fill, clamped_fill) and storage_flow == clamped_flow:
+		return
+	storage_fill = clamped_fill
+	storage_flow = clamped_flow
+	_apply_storage_visuals()
 
 
 func set_build_progress(progress: float) -> void:
@@ -331,6 +356,46 @@ func _apply_visual_state(reset_lamps: bool) -> void:
 			lamp.material_override = lit if operational_active else unlit
 		for i in range(warning_lamps.size()):
 			warning_lamps[i].material_override = warn_lit if (damaged and i == 0) else warn_unlit
+	_apply_storage_visuals()
+
+
+func _apply_storage_visuals() -> void:
+	var operational_active := active and _is_operational_visual()
+	var count := storage_segments.size()
+	if count > 0:
+		var filled := int(round(clampf(storage_fill, 0.0, 1.0) * float(count)))
+		if storage_fill > 0.001 and filled == 0:
+			filled = 1
+		for i in range(count):
+			var on := i < filled
+			var seg := storage_segments[i]
+			seg.material_override = (lit if operational_active else accent) if on else unlit
+			seg.scale = Vector3(1.18, 1.12, 1.45) if on else Vector3(0.84, 0.86, 0.65)
+	if storage_gauge_bar != null:
+		var clamped := clampf(storage_fill, 0.0, 1.0)
+		var bar_h := maxf(0.03, clamped * _gauge_track_height)
+		storage_gauge_bar.scale.y = bar_h / _gauge_track_height
+		storage_gauge_bar.position.y = _gauge_track_bottom + bar_h * 0.5
+		storage_gauge_bar.material_override = (lit if operational_active else accent) if clamped > 0.001 else unlit
+	if storage_gauge_pointer != null:
+		storage_gauge_pointer.position.y = _gauge_track_bottom + clampf(storage_fill, 0.0, 1.0) * _gauge_track_height
+	_update_flow_lamps(operational_active)
+
+
+func _update_flow_lamps(operational_active: bool) -> void:
+	var n := flow_lamps.size()
+	if n == 0:
+		return
+	if not operational_active or storage_flow == 0:
+		for lamp in flow_lamps:
+			lamp.material_override = unlit
+		return
+	var head := fposmod(flow_time, float(n))
+	var wave_mat: Material = lit if storage_flow > 0 else warn_lit
+	for i in range(n):
+		var dist := absf(float(i) - head)
+		dist = minf(dist, float(n) - dist)
+		flow_lamps[i].material_override = wave_mat if dist <= 1.05 else unlit
 
 
 func _update_surface_wear(wear: float) -> void:
@@ -407,9 +472,22 @@ func advance(delta: float) -> void:
 				mechanism.rotation.x = operating_time * 1.8
 			"landing_pad":
 				mechanism.rotation.y = sin(operating_time * 0.55) * 0.85
+			"battery":
+				if storage_flow != 0:
+					flow_time += delta * 3.0 * float(storage_flow)
+					mechanism.rotation.y = flow_time * 0.9
+			"water_tank":
+				if storage_flow != 0:
+					flow_time += delta * 3.0 * float(storage_flow)
+					mechanism.rotation.z = flow_time * 1.4
+			"oxygen_tank":
+				if storage_flow != 0:
+					flow_time += delta * 3.0 * float(storage_flow)
+					mechanism.rotation.y = flow_time * 1.2
 	for i in range(lamps.size()):
 		var on := fposmod(operating_time * 2.0 - float(i) * 0.35, 2.0) < 1.0
 		lamps[i].material_override = lit if on else unlit
+	_update_flow_lamps(true)
 
 
 func _collect_body_parts() -> void:
@@ -1131,3 +1209,204 @@ func _landing_pad() -> void:
 func _lamp_strip(at: Vector3, count: int, step: Vector3) -> void:
 	for i in range(count):
 		lamps.append(_box(body_root, Vector3(0.045, 0.035, 0.025), at + step * float(i), lit))
+
+
+## Shared vertical fill-level gauge with physical sliding bar + pointer (non-color) and lit segment column.
+func _storage_level_gauge(at: Vector3, track_height: float = 0.62, segment_count: int = 6) -> void:
+	_gauge_track_height = track_height
+	_gauge_track_bottom = at.y - track_height * 0.5
+	# Outer dark housing and silver frame rails.
+	_box(body_root, Vector3(0.28, track_height + 0.14, 0.055), at, dark)
+	for rx in [-0.14, 0.14]:
+		_box(body_root, Vector3(0.024, track_height + 0.16, 0.068), at + Vector3(rx, 0, 0.004), silver)
+	for ry in [-track_height * 0.5 - 0.06, track_height * 0.5 + 0.06]:
+		_box(body_root, Vector3(0.30, 0.032, 0.072), at + Vector3(0, ry, 0.006), silver)
+	# Physical tick marks at Empty (0%), Half (50%), Full (100%) on the left rail.
+	for frac: float in [0.0, 0.5, 1.0]:
+		var ty := _gauge_track_bottom + frac * track_height
+		_box(body_root, Vector3(0.045, 0.016, 0.03), Vector3(at.x - 0.125, ty, at.z + 0.032), white)
+	# Left track: physical continuous fill bar + sliding white pointer collar.
+	storage_gauge_bar = _box(body_root, Vector3(0.065, track_height, 0.028),
+		Vector3(at.x - 0.055, at.y, at.z + 0.026), lit)
+	storage_gauge_bar.name = "StorageGaugeBar"
+	storage_gauge_pointer = Node3D.new()
+	storage_gauge_pointer.name = "StorageGaugePointer"
+	storage_gauge_pointer.position = Vector3(at.x - 0.055, _gauge_track_bottom, at.z + 0.042)
+	body_root.add_child(storage_gauge_pointer)
+	_box(storage_gauge_pointer, Vector3(0.115, 0.028, 0.026), Vector3.ZERO, white)
+	_box(storage_gauge_pointer, Vector3(0.036, 0.044, 0.032), Vector3(-0.052, 0, 0.006), silver)
+	# Right track: segmented level column (lit + protruding when filled).
+	var step := track_height / float(maxi(1, segment_count))
+	for i in range(segment_count):
+		var sy := _gauge_track_bottom + (float(i) + 0.5) * step
+		var seg := _box(body_root, Vector3(0.085, step * 0.64, 0.028),
+			Vector3(at.x + 0.055, sy, at.z + 0.028), unlit)
+		storage_segments.append(seg)
+
+
+## Places directional charge/discharge flow lamps from socket end (start) toward storage vessels (end).
+func _flow_lamp_run(start: Vector3, end: Vector3, count: int = 5) -> void:
+	for i in range(count):
+		var t := float(i) / float(maxi(1, count - 1))
+		var pos := start.lerp(end, t)
+		_box(body_root, Vector3(0.075, 0.045, 0.095), pos + Vector3(0, -0.01, 0), dark)
+		var lamp := _box(body_root, Vector3(0.052, 0.036, 0.068), pos + Vector3(0, 0.018, 0), unlit)
+		flow_lamps.append(lamp)
+
+
+## Utility storage: Battery bank (racked MLI enclosures, outer radiator fins, central HV bus with flow lamps).
+func _battery_bank() -> void:
+	# Left & right racked, thermally blanketed battery enclosure cabinets.
+	for sx: float in [-0.50, 0.50]:
+		_box(body_root, Vector3(0.58, 1.18, 1.46), Vector3(sx, 1.06, -0.08), gold)
+		_box(body_root, Vector3(0.62, 0.09, 1.52), Vector3(sx, 1.69, -0.08), white)
+		_box(body_root, Vector3(0.62, 0.08, 1.52), Vector3(sx, 0.48, -0.08), silver)
+		# Rack retention bands and corner posts.
+		for y in [0.78, 1.12, 1.44]:
+			_box(body_root, Vector3(0.62, 0.04, 1.50), Vector3(sx, y, -0.08), silver)
+		for sz in [-0.80, 0.64]:
+			for ox in [-0.28, 0.28]:
+				_cylinder(body_root, 0.026, 1.24, Vector3(sx + ox, 1.08, sz), silver)
+		# Outer thermal radiator fin bank along ±X flanks.
+		var fin_x := sx + (0.35 if sx > 0.0 else -0.35)
+		_box(body_root, Vector3(0.06, 1.02, 1.26), Vector3(fin_x, 1.08, -0.08), dark)
+		for fz in [-0.54, -0.36, -0.18, 0.0, 0.18, 0.36, 0.54]:
+			_box(body_root, Vector3(0.11, 0.96, 0.024), Vector3(fin_x, 1.08, fz - 0.08), silver)
+		# Accent bus headers on top of each rack.
+		_box(body_root, Vector3(0.18, 0.08, 1.18), Vector3(sx, 1.77, -0.08), accent)
+
+	# Rear switchgear bridge connecting both racks.
+	_box(body_root, Vector3(1.52, 0.36, 0.34), Vector3(0, 1.66, -0.68), white)
+	_equipment_box(Vector3(0, 1.12, -0.66), Vector3(0.46, 0.72, 0.30))
+	for ox in [-0.36, 0.0, 0.36]:
+		_cylinder(body_root, 0.055, 0.18, Vector3(ox, 1.91, -0.68), power_amber)
+
+	# Central HV bus bar running from front +Z socket to rear switchgear with flow lamps.
+	_box(body_root, Vector3(0.24, 0.09, 1.62), Vector3(0, 0.54, 0.10), dark)
+	for bx in [-0.07, 0.07]:
+		_strut(body_root, Vector3(bx, 0.60, 0.94), Vector3(bx, 0.60, -0.56), 0.028, power_amber)
+	for bz in [-0.36, 0.14, 0.64]:
+		_strut(body_root, Vector3(-0.34, 0.62, bz), Vector3(0.34, 0.62, bz), 0.022, silver)
+	_flow_lamp_run(Vector3(0, 0.61, 0.84), Vector3(0, 0.61, -0.36), 5)
+
+	# Bus transfer cooling rotor / relay indicator (reverses with charge/discharge, stops when idle).
+	mechanism = Node3D.new()
+	mechanism.name = "BusTransferIndicator"
+	mechanism.position = Vector3(0, 1.88, -0.10)
+	body_root.add_child(mechanism)
+	_cylinder(mechanism, 0.06, 0.14, Vector3.ZERO, silver)
+	_box(mechanism, Vector3(0.36, 0.045, 0.08), Vector3(0, 0.06, 0), accent)
+	_box(mechanism, Vector3(0.08, 0.045, 0.36), Vector3(0, 0.06, 0), white)
+	_strut(body_root, Vector3(-0.50, 1.76, -0.10), Vector3(0.50, 1.76, -0.10), 0.032, silver)
+
+	# Front-left physical fill-level gauge, front-right service panel & SELENE label.
+	_storage_level_gauge(Vector3(-0.50, 1.14, 0.72), 0.66, 6)
+	_service_panel(Vector3(0.50, 0.96, 0.70), Vector2(0.42, 0.34))
+	_label("SELENE\nBATT-01", Vector3(0.50, 1.44, 0.71), 22)
+	_lamp_strip(Vector3(0.34, 1.60, 0.70), 4, Vector3(0.11, 0, 0))
+
+
+## Utility storage: Water tank farm (2x2 insulated vertical tanks with banding, overhead manifold, valves & flow lamps).
+func _water_tank_farm() -> void:
+	# 2x2 cluster of insulated vertical water tanks with banding rings and MLI top collars.
+	for tx: float in [-0.46, 0.46]:
+		for tz: float in [-0.40, 0.34]:
+			_tank(Vector3(tx, 1.04, tz), 0.30, 1.14)
+			_cylinder(body_root, 0.31, 0.14, Vector3(tx, 1.50, tz), gold)
+			# Vertical tie-down frame posts on outer tank corners.
+			var ox := tx + (0.31 if tx > 0.0 else -0.31)
+			_strut(body_root, Vector3(ox, 0.40, tz), Vector3(ox, 1.66, tz), 0.024, silver)
+
+	# Overhead transfer manifold bridging all four tank domes (height ~1.96m).
+	for tx in [-0.46, 0.46]:
+		_strut(body_root, Vector3(tx, 1.88, -0.40), Vector3(tx, 1.88, 0.34), 0.036, silver)
+	for tz in [-0.40, 0.34]:
+		_strut(body_root, Vector3(-0.46, 1.88, tz), Vector3(0.46, 1.88, tz), 0.036, silver)
+	_box(body_root, Vector3(0.34, 0.14, 0.34), Vector3(0, 1.90, -0.03), white)
+	_box(body_root, Vector3(0.24, 0.06, 0.24), Vector3(0, 1.98, -0.03), accent)
+
+	# Front lower distribution manifold with valves and central feed line.
+	_strut(body_root, Vector3(-0.52, 0.62, 0.74), Vector3(0.52, 0.62, 0.74), 0.036, silver)
+	_strut(body_root, Vector3(-0.46, 0.62, 0.34), Vector3(-0.46, 0.62, 0.74), 0.032, accent)
+	_strut(body_root, Vector3(0.46, 0.62, 0.34), Vector3(0.46, 0.62, 0.74), 0.032, accent)
+	for vx in [-0.46, 0.46]:
+		_valve(Vector3(vx, 0.62, 0.80))
+
+	# Central intake/outlet conduit with animated directional flow lamps.
+	_strut(body_root, Vector3(0, 0.90, 0.94), Vector3(0, 0.90, -0.42), 0.042, silver)
+	_flow_lamp_run(Vector3(0, 0.93, 0.84), Vector3(0, 0.93, -0.34), 5)
+
+	# Front manifold flow-meter impeller (reverses between fill and draw, stops when idle).
+	mechanism = Node3D.new()
+	mechanism.name = "ManifoldFlowMeter"
+	mechanism.position = Vector3(0, 0.62, 0.84)
+	body_root.add_child(mechanism)
+	var hub := _cylinder(mechanism, 0.055, 0.06, Vector3.ZERO, dark)
+	hub.rotation_degrees.x = 90
+	_box(mechanism, Vector3(0.20, 0.032, 0.04), Vector3.ZERO, accent)
+	_box(mechanism, Vector3(0.032, 0.20, 0.04), Vector3.ZERO, white)
+
+	# Center front vertical level gauge, signage plate & telemetry lamps.
+	_storage_level_gauge(Vector3(0, 1.44, 0.72), 0.60, 6)
+	_box(body_root, Vector3(0.72, 0.22, 0.04), Vector3(0, 1.88, 0.44), white)
+	_label("SELENE\nH2O-RES", Vector3(0, 1.88, 0.47), 20)
+	_lamp_strip(Vector3(-0.18, 1.06, 0.74), 4, Vector3(0.12, 0, 0))
+
+
+## Utility storage: Oxygen reserve (spherical COPV pressure vessels in protective spaceframe with flow lamps).
+func _oxygen_reserve() -> void:
+	# Protective outer silver spaceframe truss cage around the pressure vessels.
+	var fx := 0.78
+	var fz := 0.66
+	for x in [-fx, fx]:
+		for z in [-fz, fz]:
+			_cylinder(body_root, 0.034, 1.34, Vector3(x, 1.06, z), silver)
+		_strut(body_root, Vector3(x, 0.44, -fz), Vector3(x, 1.70, fz), 0.022, silver)
+		_box(body_root, Vector3(0.05, 0.05, fz * 2.0), Vector3(x, 1.70, 0), silver)
+	for z in [-fz, fz]:
+		_box(body_root, Vector3(fx * 2.0, 0.05, 0.05), Vector3(0, 1.70, z), silver)
+		_box(body_root, Vector3(fx * 2.0, 0.05, 0.05), Vector3(0, 0.48, z), silver)
+
+	# Twin primary spherical COPV pressure vessels with equatorial girth rings and MLI caps.
+	for sx in [-0.39, 0.39]:
+		var sphere := SphereMesh.new()
+		sphere.radius = 0.41
+		sphere.height = 0.82
+		sphere.radial_segments = 32
+		sphere.rings = 16
+		_mesh(body_root, sphere, Vector3(sx, 1.04, -0.06), white)
+		_cylinder(body_root, 0.425, 0.06, Vector3(sx, 1.04, -0.06), silver)
+		_cylinder(body_root, 0.42, 0.045, Vector3(sx, 1.18, -0.06), accent)
+		_cylinder(body_root, 0.22, 0.18, Vector3(sx, 0.56, -0.06), dark)
+		_cylinder(body_root, 0.14, 0.14, Vector3(sx, 1.48, -0.06), gold)
+		_strut(body_root, Vector3(sx, 1.54, -0.06), Vector3(0, 1.54, -0.06), 0.032, silver)
+
+	# Upper central COPV buffer sphere (lifts silhouette to ~1.98m).
+	var top_sphere := SphereMesh.new()
+	top_sphere.radius = 0.23
+	top_sphere.height = 0.46
+	top_sphere.radial_segments = 32
+	top_sphere.rings = 14
+	_mesh(body_root, top_sphere, Vector3(0, 1.76, -0.06), white)
+	_cylinder(body_root, 0.24, 0.045, Vector3(0, 1.76, -0.06), accent)
+
+	# Central high-pressure header with directional flow lamps along z.
+	_strut(body_root, Vector3(0, 1.42, 0.88), Vector3(0, 1.42, -0.44), 0.038, silver)
+	_flow_lamp_run(Vector3(0, 1.46, 0.78), Vector3(0, 1.46, -0.34), 5)
+
+	# Front pressure-regulator manifold, valve and rotary pressure indicator.
+	_equipment_box(Vector3(-0.36, 0.76, 0.66), Vector3(0.46, 0.34, 0.20))
+	_valve(Vector3(-0.36, 1.04, 0.76))
+	mechanism = Node3D.new()
+	mechanism.name = "PressureRegulatorDrive"
+	mechanism.position = Vector3(0, 1.76, 0.36)
+	body_root.add_child(mechanism)
+	_cylinder(mechanism, 0.055, 0.10, Vector3.ZERO, silver)
+	_box(mechanism, Vector3(0.24, 0.04, 0.06), Vector3(0, 0.05, 0), accent)
+	_box(mechanism, Vector3(0.06, 0.04, 0.24), Vector3(0, 0.05, 0), white)
+
+	# Front-right vertical fill-level gauge, label & telemetry strip.
+	_storage_level_gauge(Vector3(0.56, 1.12, 0.74), 0.64, 6)
+	_box(body_root, Vector3(0.62, 0.22, 0.04), Vector3(-0.22, 1.56, 0.68), white)
+	_label("SELENE\nO2-RES", Vector3(-0.22, 1.56, 0.71), 20)
+	_lamp_strip(Vector3(-0.54, 0.56, 0.78), 4, Vector3(0.11, 0, 0))
