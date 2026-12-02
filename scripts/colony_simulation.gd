@@ -37,6 +37,15 @@ const DELIVERY_VISIT_DURATION := (
 )
 const STARTER_INITIAL_APPROACH_OFFSET := 0.2
 
+const SAVE_SCHEMA_VERSION := SaveSchema.CURRENT_VERSION
+const DEFAULT_SITE_SEED := 1972
+const DEFAULT_SCENARIO_ID := "founding_charter"
+
+static var _colony_serial := 0
+
+var colony_id := ""
+var site_seed := DEFAULT_SITE_SEED
+var rng := RandomNumberGenerator.new()
 var buildings: Dictionary = {}
 ## Dedicated HV power lines keyed by cell (can occupy open tiles or cross over tunnels).
 var power_lines: Dictionary = {}
@@ -61,10 +70,18 @@ var deliveries_completed := 0
 var day := 1
 var day_accumulator := 0.0
 var morale := 85.0
+var crew_health := 100.0
+var crew_roles: Dictionary = {}
 var science := 0.0
 var exports := 0.0
+var utility_storage: Dictionary = {}
+var research_unlocked: Array[String] = []
+var research_active := ""
+var research_progress := 0.0
 var crew := 0
 var safe_crew := 0
+var scenario_id := DEFAULT_SCENARIO_ID
+var scenario_flags: Dictionary = {}
 var charter_complete := false
 var last_report := ""
 var next_id := 1
@@ -74,17 +91,34 @@ func _init() -> void:
 	reset()
 
 
-func reset() -> void:
+static func _allocate_colony_id(seed_value: int) -> String:
+	_colony_serial += 1
+	return "colony-%d-%d-%d" % [seed_value, int(Time.get_unix_time_from_system()), _colony_serial]
+
+
+func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "") -> void:
+	site_seed = new_seed
+	colony_id = new_colony_id if not new_colony_id.is_empty() else _allocate_colony_id(site_seed)
+	rng = RandomNumberGenerator.new()
+	rng.seed = site_seed
 	buildings.clear()
 	power_lines.clear()
 	graded.clear()
 	deliveries.clear()
+	utility_storage.clear()
+	crew_roles.clear()
+	research_unlocked.clear()
+	research_active = ""
+	research_progress = 0.0
+	scenario_id = DEFAULT_SCENARIO_ID
+	scenario_flags.clear()
 	credits = STARTING_CREDITS
 	supplies = 0.0
 	deliveries_completed = 0
 	day = 1
 	day_accumulator = 0.0
 	morale = 85.0
+	crew_health = 100.0
 	science = 0.0
 	exports = 0.0
 	next_id = 1
@@ -106,6 +140,23 @@ func reset() -> void:
 	last_report = "Founding grant received. Supply lander approaching; build reliable power before night."
 	recalculate()
 	changed.emit()
+
+
+func is_fresh_starter_state() -> bool:
+	return (
+		day == 1
+		and is_zero_approx(day_accumulator)
+		and is_equal_approx(credits, STARTING_CREDITS)
+		and is_zero_approx(supplies)
+		and deliveries_completed == 0
+		and is_zero_approx(science)
+		and is_zero_approx(exports)
+		and buildings.size() == 6
+		and power_lines.is_empty()
+		and graded.size() == 6
+		and next_id == 7
+		and not charter_complete
+	)
 
 
 func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = true) -> int:
@@ -1145,17 +1196,43 @@ func export_state() -> Dictionary:
 			"cargo_credited": bool(d["cargo_credited"]),
 		})
 	return {
-		"version": 2,
-		"day": day,
-		"day_accumulator": day_accumulator,
-		"credits": credits,
-		"supplies": supplies,
-		"deliveries_completed": deliveries_completed,
-		"morale": morale,
-		"science": science,
-		"exports": exports,
-		"charter_complete": charter_complete,
-		"last_report": last_report,
+		"version": SAVE_SCHEMA_VERSION,
+		"colony_id": colony_id,
+		"site_seed": site_seed,
+		"rng": {
+			"seed": str(rng.seed),
+			"state": str(rng.state),
+		},
+		"time": {
+			"day": day,
+			"day_accumulator": day_accumulator,
+		},
+		"resources": {
+			"supplies": supplies,
+			"science": science,
+			"exports": exports,
+			"storage": utility_storage.duplicate(true),
+		},
+		"economy": {
+			"credits": credits,
+			"deliveries_completed": deliveries_completed,
+		},
+		"crew": {
+			"morale": morale,
+			"health": crew_health,
+			"roles": crew_roles.duplicate(true),
+		},
+		"research": {
+			"unlocked": research_unlocked.duplicate(),
+			"active": research_active,
+			"progress": research_progress,
+		},
+		"scenario": {
+			"id": scenario_id,
+			"charter_complete": charter_complete,
+			"flags": scenario_flags.duplicate(true),
+			"last_report": last_report,
+		},
 		"next_id": next_id,
 		"reserve_policy": reserve_policy,
 		"reserve_floor": reserve_floor,
@@ -1167,33 +1244,65 @@ func export_state() -> Dictionary:
 
 
 func import_state(state: Dictionary) -> bool:
-	var version := int(state.get("version", 0))
-	if version != 1 and version != 2:
-		return false
+	return bool(import_state_detailed(state)["ok"])
+
+
+func import_state_detailed(raw_state: Variant) -> Dictionary:
+	# Validate and migrate completely before mutating live simulation state.
+	var validated := SaveSchema.migrate_and_validate(raw_state, blocked)
+	if not validated["ok"]:
+		return validated
+	var state: Dictionary = validated["state"]
+	var rng_sec: Dictionary = state["rng"]
+	var time_sec: Dictionary = state["time"]
+	var res_sec: Dictionary = state["resources"]
+	var econ_sec: Dictionary = state["economy"]
+	var crew_sec: Dictionary = state["crew"]
+	var resch_sec: Dictionary = state["research"]
+	var scen_sec: Dictionary = state["scenario"]
+
+	var new_rng := RandomNumberGenerator.new()
+	new_rng.seed = str(rng_sec["seed"]).to_int()
+	new_rng.state = str(rng_sec["state"]).to_int()
+
+	colony_id = str(state["colony_id"])
+	site_seed = int(state["site_seed"])
+	rng = new_rng
 	buildings.clear()
 	power_lines.clear()
 	graded.clear()
 	deliveries.clear()
-	day = int(state.get("day", 1))
-	day_accumulator = clampf(float(state.get("day_accumulator", 0.0)), 0.0, 1.0)
-	credits = float(state.get("credits", STARTING_CREDITS))
-	supplies = float(state.get("supplies", 0.0))
-	deliveries_completed = int(state.get("deliveries_completed", 0))
-	morale = clampf(float(state.get("morale", 85.0)), 0.0, 100.0)
-	science = float(state.get("science", 0.0))
-	exports = float(state.get("exports", 0.0))
-	charter_complete = bool(state.get("charter_complete", false))
-	last_report = str(state.get("last_report", ""))
-	next_id = int(state.get("next_id", 1))
+	day = int(time_sec["day"])
+	day_accumulator = float(time_sec["day_accumulator"])
+	supplies = float(res_sec["supplies"])
+	science = float(res_sec["science"])
+	exports = float(res_sec["exports"])
+	utility_storage = (res_sec["storage"] as Dictionary).duplicate(true)
+	credits = float(econ_sec["credits"])
+	deliveries_completed = int(econ_sec["deliveries_completed"])
+	morale = float(crew_sec["morale"])
+	crew_health = float(crew_sec["health"])
+	crew_roles = (crew_sec["roles"] as Dictionary).duplicate(true)
+	research_unlocked.clear()
+	for tech: String in resch_sec["unlocked"]:
+		research_unlocked.append(tech)
+	research_active = str(resch_sec["active"])
+	research_progress = float(resch_sec["progress"])
+	scenario_id = str(scen_sec["id"])
+	charter_complete = bool(scen_sec["charter_complete"])
+	scenario_flags = (scen_sec["flags"] as Dictionary).duplicate(true)
+	last_report = str(scen_sec["last_report"])
+	next_id = int(state["next_id"])
 	var raw_policy := str(state.get("reserve_policy", UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL))
 	reserve_policy = (
 		raw_policy if raw_policy in UtilityNetwork.VALID_RESERVE_POLICIES
 		else UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	)
 	reserve_floor = clampf(float(state.get("reserve_floor", 0.25)), 0.0, 1.0)
-	for raw_cell: Array in state.get("graded", []):
+
+	for raw_cell: Array in state["graded"]:
 		graded[Vector2i(int(raw_cell[0]), int(raw_cell[1]))] = true
-	for raw_b: Dictionary in state.get("buildings", []):
+	for raw_b: Dictionary in state["buildings"]:
 		var raw_cell: Array = raw_b["cell"]
 		var cell := Vector2i(int(raw_cell[0]), int(raw_cell[1]))
 		var kind := BuildingCatalog.canonical_kind(str(raw_b["kind"]))
@@ -1281,4 +1390,10 @@ func import_state(state: Dictionary) -> bool:
 			deliveries[int(b["id"])] = entry
 	recalculate()
 	changed.emit()
-	return true
+	return {
+		"ok": true,
+		"error_code": "",
+		"error": "",
+		"migrated_from": int(validated["migrated_from"]),
+	}
+
