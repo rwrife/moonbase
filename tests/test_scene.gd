@@ -42,6 +42,7 @@ func run() -> void:
 	check_connectors_and_power_lines_visuals(game)
 	check_storage_structures_visuals(game)
 	check_structure_states(game)
+	check_thermal_radiator_array(game)
 	await check_landing_pad_and_supply_ships(game)
 	await check_save_load_and_recovery_ui(game)
 	await check_capcom_hud_and_overhead_map(game)
@@ -682,6 +683,109 @@ func check_capcom_hud_and_overhead_map(game: ColonyGame) -> void:
 	check(game.site.preview_links[Vector2i.LEFT].visible and not game.site.preview_links[Vector2i.RIGHT].visible,
 		"3D build preview must highlight adjacent utility link connections")
 	game.site.hide_preview_links()
+	game.restart()
+
+
+func _has_named_descendant(node: Node, target_name: String) -> bool:
+	if node.name == target_name:
+		return true
+	for child in node.get_children():
+		if _has_named_descendant(child, target_name):
+			return true
+	return false
+
+
+func check_thermal_radiator_array(game: ColonyGame) -> void:
+	game.restart()
+	# 1. Verify footprint bounds across all 4 facings, full 360-degree feathering sweep, and stowed pose.
+	var standalone := LunarModule.new()
+	game.site.add_child(standalone)
+	standalone.build("radiator")
+	var base_bounds := module_bounds(standalone, standalone)
+	check(base_bounds.size.y >= 1.7, "Thermal radiator must meet minimum 1.7-unit height")
+	check(standalone.lamps.size() >= 4, "Thermal radiator must expose coolant-loop telemetry lamps")
+	check(standalone.work_light != null, "Thermal radiator must include a shared service light")
+	check(_has_named_descendant(standalone, "RadiatorPanel"),
+		"Thermal radiator must build wings with shared RadiatorPanel helper")
+	for f in range(4):
+		standalone.set_facing(f)
+		standalone.set_active(false)
+		check(_fits_cell(module_bounds(standalone, standalone)),
+			"Offline stowed radiator must fit cell bounds at facing %d" % f)
+		standalone.set_active(true)
+		for step_idx in range(16):
+			standalone.mechanism.rotation.y = TAU * float(step_idx) / 16.0
+			check(_fits_cell(module_bounds(standalone, standalone)),
+				"Feathering radiator must fit cell bounds at facing %d step %d" % [f, step_idx])
+	standalone.free()
+
+	# 2. Verify reactor uses the same shared RadiatorPanel helper and stays within bounds.
+	check(game.simulation.place("reactor", Vector2i(0, -1)), "Place reactor for consistency check")
+	var reactor_model: LunarModule = game.site.models[Vector2i(0, -1)]
+	check(_has_named_descendant(reactor_model, "RadiatorPanel"),
+		"Reactor side fins must share RadiatorPanel helper")
+	check(_fits_cell(module_bounds(reactor_model, reactor_model)),
+		"Reactor with shared radiator panels must stay within cell bounds")
+
+	# 3. Place thermal radiator on the starter outpost (low load) vs with reactor (full load).
+	game.restart()
+	check(game.simulation.place("radiator", Vector2i(1, 0)), "Place thermal radiator on hub East port")
+	var rad: LunarModule = game.site.models[Vector2i(1, 0)]
+	check(rad.active and rad.work_light.visible, "Active radiator must enable its service light")
+	check(rad.heat_load > 0.0 and rad.heat_load < 0.5, "Starter loop must give radiator a low partial heat_load")
+	var yaw_before := rad.mechanism.rotation.y
+	var phase_before := rad.radiator_phase
+	game.advance(0.25)
+	var low_load_delta := rad.radiator_phase - phase_before
+	check(rad.mechanism.rotation.y != yaw_before and low_load_delta > 0.0,
+		"Active thermal radiator must feather its wings while unpaused")
+
+	# Pause freezes feathering and telemetry lamps.
+	game.toggle_pause()
+	var paused_yaw := rad.mechanism.rotation.y
+	var paused_lamp: Material = rad.lamps[0].material_override
+	game.advance(0.25)
+	check(is_equal_approx(rad.mechanism.rotation.y, paused_yaw),
+		"Pause must freeze thermal radiator wing feathering")
+	check(rad.lamps[0].material_override == paused_lamp,
+		"Pause must freeze thermal radiator coolant-loop lamps")
+	game.toggle_pause()
+
+	# Adding a reactor raises heat_load to 1.0 and measurably increases animation rate.
+	check(game.simulation.place("reactor", Vector2i(0, -1)), "Add reactor to raise thermal rejection load")
+	check(is_equal_approx(rad.heat_load, 1.0), "Reactor excess heat must drive radiator model to full heat_load")
+	var high_phase_before := rad.radiator_phase
+	game.advance(0.25)
+	var high_load_delta := rad.radiator_phase - high_phase_before
+	check(high_load_delta > low_load_delta * 2.0,
+		"Radiator animation rate must scale up with simulated heat load")
+
+	# HUD inspector reports thermal radiator rejection load.
+	game.select_tool("")
+	game.activate_cell(Vector2i(1, 0))
+	check("Thermal radiator" in game.hud.inspector.text and "heat rejected" in game.hud.inspector.text,
+		"Inspector must display Thermal radiator heat rejection readout")
+
+	# Going offline (night without reactor) parks wings in stowed pose and freezes them.
+	game.simulation.demolish(Vector2i(0, -1))
+	game.simulation.day = ColonySimulation.DAYLIGHT_DAYS + 1
+	game.simulation.day_accumulator = 0.0
+	game.simulation.recalculate()
+	game.refresh()
+	check(not rad.active and not rad.work_light.visible,
+		"Offline radiator must turn off active state and service light")
+	check(is_equal_approx(rad.mechanism.rotation.y, LunarModule.RADIATOR_STOWED_YAW),
+		"Offline radiator must park mast at stowed yaw")
+	check(rad._radiator_wings.size() == 2
+		and is_equal_approx(rad._radiator_wings[0].rotation.y, -LunarModule.RADIATOR_STOWED_CANT)
+		and is_equal_approx(rad._radiator_wings[1].rotation.y, LunarModule.RADIATOR_STOWED_CANT),
+		"Offline radiator wings must fold into stowed pose")
+	check(rad.lamps.all(func(lamp: MeshInstance3D): return lamp.material_override == rad.unlit),
+		"Offline radiator lamps must be unlit")
+	var stowed_yaw := rad.mechanism.rotation.y
+	game.advance(0.25)
+	check(is_equal_approx(rad.mechanism.rotation.y, stowed_yaw),
+		"Offline radiator must stay frozen in stowed pose during advance()")
 	game.restart()
 
 

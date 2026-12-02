@@ -1283,6 +1283,27 @@ func _build_service_network_summary(
 						causes.append(cause)
 	if missing_crew_access:
 		causes.append("Crew access required: connect service corridor to an active habitat.")
+	var excess_heat := maxf(0.0, float(supply["heat"]) - float(demand["heat"]))
+	var heat_rejection_capacity := 0.0
+	var active_radiators: Array[Vector2i] = []
+	for cell in cells:
+		var building: Dictionary = buildings[cell]
+		if str(building["kind"]) != "radiator":
+			continue
+		building["heat_rejected"] = 0.0
+		building["heat_load"] = 0.0
+		if bool(building.get("active", false)) and is_building_operational(building) and not bool(building.get("isolated", false)):
+			var cap := float(BuildingCatalog.definition("radiator").get("heat_rejection", 0.0))
+			if cap > UtilityNetwork.EPSILON:
+				heat_rejection_capacity += cap
+				active_radiators.append(cell)
+	var total_heat_rejected := minf(excess_heat, heat_rejection_capacity)
+	var shared_heat_load := clampf(total_heat_rejected / heat_rejection_capacity, 0.0, 1.0) if heat_rejection_capacity > UtilityNetwork.EPSILON else 0.0
+	for cell in active_radiators:
+		var building: Dictionary = buildings[cell]
+		var cap := float(BuildingCatalog.definition("radiator").get("heat_rejection", 0.0))
+		building["heat_load"] = shared_heat_load
+		building["heat_rejected"] = cap * shared_heat_load
 	return {
 		"cells": cells,
 		"supply": supply,
@@ -1297,6 +1318,9 @@ func _build_service_network_summary(
 		"causes": causes,
 		"iterations": int(last_network_evaluation.get("iterations", 0)),
 		"converged": bool(last_network_evaluation.get("converged", true)),
+		"excess_heat": excess_heat,
+		"heat_rejection_capacity": heat_rejection_capacity,
+		"heat_rejected": total_heat_rejected,
 	}
 
 

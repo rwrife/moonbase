@@ -14,6 +14,7 @@ func _init() -> void:
 	test_grading_and_landmarks()
 	test_landing_pad_deliveries()
 	test_structure_states_and_serialization()
+	test_thermal_radiator_rejection()
 	test_storage_structures()
 	if failures == 0:
 		print("PASS: placement, standardized connectors, power lines, topology, cascades, economy, charter, determinism, grading, deliveries, states and storage")
@@ -465,6 +466,41 @@ func test_structure_states_and_serialization() -> void:
 	check(migrated.import_state(legacy_v1), "Legacy v1 save must import cleanly")
 	check(migrated.buildings[Vector2i(0, 0)]["kind"] == "tunnel",
 		"Legacy 'link' must migrate to 'tunnel'")
+
+
+func test_thermal_radiator_rejection() -> void:
+	var sim := ColonySimulation.new()
+	# Starter outpost has Life Support (+4 heat) and Habitat (-2 heat) -> 2 excess heat.
+	check(sim.place("radiator", Vector2i(1, 0)), "Place thermal radiator on East port of 4-Way adapter")
+	var rad: Dictionary = sim.buildings[Vector2i(1, 0)]
+	check(rad["active"], "Powered radiator on starter outpost must be active")
+	check(is_equal_approx(float(rad["heat_rejected"]), 2.0),
+		"Single radiator must reject 2 excess heat from starter outpost")
+	var low_load := float(rad["heat_load"])
+	check(is_equal_approx(low_load, 2.0 / 12.0),
+		"Low-heat loop must produce proportional partial heat_load")
+
+	# Adding a Fission Reactor (+12 heat) raises excess heat to 14 -> saturates 12-cap radiator at 100%.
+	check(sim.place("reactor", Vector2i(0, -1)), "Place reactor on North hub port")
+	rad = sim.buildings[Vector2i(1, 0)]
+	check(is_equal_approx(float(rad["heat_rejected"]), 12.0) and is_equal_approx(float(rad["heat_load"]), 1.0),
+		"Reactor excess heat must drive single radiator to full load")
+
+	# Chaining a second radiator shares the 14 excess heat evenly across 24 capacity (7 each).
+	check(sim.place("radiator", Vector2i(2, 0)), "Chain second radiator on East port")
+	var rad_a: Dictionary = sim.buildings[Vector2i(1, 0)]
+	var rad_b: Dictionary = sim.buildings[Vector2i(2, 0)]
+	check(is_equal_approx(float(rad_a["heat_rejected"]), 7.0) and is_equal_approx(float(rad_b["heat_rejected"]), 7.0),
+		"Two active radiators must split 14 excess heat evenly")
+	check(float(rad_a["heat_load"]) > low_load and float(rad_a["heat_load"]) < 1.0,
+		"Shared load must sit strictly between low and saturated loads")
+
+	# Offline radiator (damaged or unpowered at night without reactor) must reject 0 heat.
+	sim.set_building_condition(Vector2i(2, 0), ColonySimulation.CONDITION_DAMAGED)
+	check(is_equal_approx(float(sim.buildings[Vector2i(2, 0)]["heat_load"]), 0.0),
+		"Damaged radiator must report zero heat_load")
+	check(is_equal_approx(float(sim.buildings[Vector2i(1, 0)]["heat_load"]), 1.0),
+		"Remaining operational radiator must absorb full capacity when sibling is damaged")
 
 
 func test_storage_structures() -> void:

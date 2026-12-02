@@ -15,7 +15,7 @@ const BIT_W := 8
 
 const ORDER: Array[String] = [
 	"support_hub", "tunnel", "power_line",
-	"habitat", "solar", "reactor", "battery",
+	"habitat", "solar", "reactor", "radiator", "battery",
 	"ice", "water_tank", "oxygen", "oxygen_tank",
 	"lab", "mine", "landing_pad"
 ]
@@ -71,6 +71,14 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
 		"description": "24 power and 12 heat, including at night (1-port terminal; wire remotely via power lines)."
+	},
+	"radiator": {
+		"name": "Thermal radiator", "cost": 180, "upkeep": 1, "power_use": 1,
+		"heat_rejection": 12.0,
+		"color": Color(0.84, 0.44, 0.30),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
+		"description": "Rejects up to 12 waste heat from the connected thermal loop using 1 power (2-port chainable)."
 	},
 	"battery": {
 		"name": "Battery bank", "cost": 180, "upkeep": 1,

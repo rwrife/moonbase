@@ -18,11 +18,15 @@ and boulder ground contact).
 
 Buildings use original spacecraft-inspired procedural models: full-pad equipment
 skids, pressure hulls with bolted hatches and portholes, quilted thermal blankets,
-framed solar cells, braced extraction drills, storage tanks, plumbing, and radiator
-fins. Restrained fictional Selene markings avoid implying NASA endorsement.
+framed solar cells, braced extraction drills, storage tanks, plumbing, and shared
+double-sided radiator panels (used on both the fission reactor's side fins and the
+sun-feathering thermal radiator array). Restrained fictional Selene markings avoid
+implying NASA endorsement.
 The initial camera is closer so the starter outpost reads as substantial hardware.
 
-Powered modules animate solar tracking, extraction drills, life-support pump
+Powered modules animate solar tracking, sun-feathering thermal radiator wings
+(whose feathering and coolant-loop telemetry lamp pulse rate reflect simulated heat
+load, parking in a stowed pose when offline), extraction drills, life-support pump
 strokes, antenna scanning, conveyor drives, and sequenced equipment telemetry.
 Utility storage modules (`battery`, `water_tank`, `oxygen_tank`) display
 authoritative fill levels via both a lit segment column and a non-color
