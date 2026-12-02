@@ -127,6 +127,12 @@ static func migrate_and_validate(raw_state: Variant, blocked_map: Dictionary = {
 
 	var working: Dictionary = state.duplicate(true)
 	var original_version := version
+	# Support legacy flat v2 snapshots emitted before the sectioned v2 envelope.
+	if version == CURRENT_VERSION and working.has("day") and not working.has("time"):
+		var flat_step := _migrate_v1_to_v2(working)
+		if not flat_step["ok"]:
+			return flat_step
+		working = flat_step["state"]
 	# Sequential migration chain so future simulation systems append vN -> v(N+1).
 	while version < CURRENT_VERSION:
 		var step: Dictionary
@@ -159,6 +165,11 @@ static func _migrate_v1_to_v2(v1: Dictionary) -> Dictionary:
 	var migrated_colony_id := "legacy-v1-%d-%d" % [site_seed, int(v1.get("next_id", 1))]
 	if v1.has("colony_id") and v1["colony_id"] is String and not str(v1["colony_id"]).is_empty():
 		migrated_colony_id = str(v1["colony_id"])
+	var migrated_next_id := int(v1.get("next_id", 1))
+	if v1.get("buildings") is Array:
+		for raw_b in v1["buildings"]:
+			if raw_b is Dictionary and raw_b.has("id"):
+				migrated_next_id = maxi(migrated_next_id, int(raw_b["id"]) + 1)
 	var v2 := {
 		"version": 2,
 		"colony_id": migrated_colony_id,
@@ -197,9 +208,12 @@ static func _migrate_v1_to_v2(v1: Dictionary) -> Dictionary:
 			"flags": {},
 			"last_report": v1.get("last_report", ""),
 		},
-		"next_id": v1.get("next_id", 1),
+		"next_id": migrated_next_id,
+		"reserve_policy": v1.get("reserve_policy", UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL),
+		"reserve_floor": v1.get("reserve_floor", 0.25),
 		"graded": v1.get("graded"),
 		"buildings": v1.get("buildings"),
+		"power_lines": v1.get("power_lines", []),
 		"deliveries": v1.get("deliveries", []),
 	}
 	return {"ok": true, "state": v2}
@@ -393,10 +407,33 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 		if seen_ids.has(id):
 			return _fail("invalid_schema", "Duplicate building ID %d." % id)
 		var kind_val: Variant = b.get("kind")
-		if not (kind_val is String) or not BuildingCatalog.DATA.has(str(kind_val)):
+		if not (kind_val is String):
 			return _fail("invalid_schema",
 				"Building #%d has unknown kind '%s'." % [id, str(kind_val)])
-		var kind := str(kind_val)
+		var kind := BuildingCatalog.canonical_kind(str(kind_val))
+		if not BuildingCatalog.has_kind(kind) or BuildingCatalog.is_power_only(kind):
+			return _fail("invalid_schema",
+				"Building #%d has unknown kind '%s'." % [id, str(kind_val)])
+		var facing_check := _require_whole_int(b.get("facing", 0), "buildings[%d].facing" % i, -4, 7)
+		if not facing_check["ok"]:
+			return facing_check
+		var auto_orient_val: Variant = b.get("auto_orient", true)
+		if not (auto_orient_val is bool):
+			return _fail("invalid_schema", "Field 'buildings[%d].auto_orient' must be a boolean." % i)
+		var isolated_val: Variant = b.get("isolated", false)
+		if not (isolated_val is bool):
+			return _fail("invalid_schema", "Field 'buildings[%d].isolated' must be a boolean." % i)
+		var stored_raw: Variant = b.get("stored", {})
+		if not (stored_raw is Dictionary):
+			return _fail("invalid_schema", "Field 'buildings[%d].stored' must be an object." % i)
+		var normalized_stored: Dictionary = {}
+		for sk in (stored_raw as Dictionary):
+			if not (sk is String):
+				return _fail("invalid_schema", "Keys in 'buildings[%d].stored' must be strings." % i)
+			var sv_check := _require_number(stored_raw[sk], "buildings[%d].stored.%s" % [i, sk], 0.0)
+			if not sv_check["ok"]:
+				return sv_check
+			normalized_stored[str(sk)] = float(sv_check["value"])
 		var bp_check := _require_number(
 			b.get("build_progress", 1.0), "buildings[%d].build_progress" % i, 0.0, 1.0
 		)
@@ -421,14 +458,53 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 			"id": id,
 			"cell": [cell.x, cell.y],
 			"kind": kind,
+			"facing": BuildingCatalog.normalize_facing(int(facing_check["value"])),
+			"auto_orient": bool(auto_orient_val),
 			"build_progress": float(bp_check["value"]),
 			"condition": str(cond_val),
 			"repair_progress": float(rp_check["value"]),
+			"isolated": bool(isolated_val),
+			"stored": normalized_stored,
+		})
+
+	# Overhead power lines (optional for older saves)
+	var power_lines_raw: Variant = raw.get("power_lines", [])
+	if not (power_lines_raw is Array):
+		return _fail("invalid_schema", "Field 'power_lines' must be an array.")
+	var normalized_power_lines: Array = []
+	var seen_pl_cells: Dictionary = {}
+	for i in range((power_lines_raw as Array).size()):
+		var pl_entry: Variant = power_lines_raw[i]
+		if not (pl_entry is Dictionary):
+			return _fail("invalid_schema", "Field 'power_lines[%d]' must be an object." % i)
+		var pl: Dictionary = pl_entry
+		var pl_cell_check := _require_cell(pl.get("cell"), "power_lines[%d].cell" % i)
+		if not pl_cell_check["ok"]:
+			return pl_cell_check
+		var pl_cell: Vector2i = pl_cell_check["value"]
+		if seen_pl_cells.has(pl_cell):
+			return _fail("invalid_schema", "Duplicate power line at cell [%d, %d]." % [pl_cell.x, pl_cell.y])
+		var pl_id_check := _require_whole_int(pl.get("id", next_id), "power_lines[%d].id" % i, 1)
+		if not pl_id_check["ok"]:
+			return pl_id_check
+		var pl_id: int = pl_id_check["value"]
+		seen_pl_cells[pl_cell] = pl_id
+		max_building_id = maxi(max_building_id, pl_id)
+		normalized_power_lines.append({
+			"id": pl_id,
+			"cell": [pl_cell.x, pl_cell.y],
 		})
 
 	if max_building_id >= next_id:
 		return _fail("invalid_schema",
 			"Field 'next_id' (%d) must exceed highest building ID (%d)." % [next_id, max_building_id])
+
+	var reserve_policy_raw: Variant = raw.get("reserve_policy", UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL)
+	if not (reserve_policy_raw is String) or not (str(reserve_policy_raw) in UtilityNetwork.VALID_RESERVE_POLICIES):
+		return _fail("invalid_schema", "Field 'reserve_policy' has invalid value '%s'." % str(reserve_policy_raw))
+	var reserve_floor_check := _require_number(raw.get("reserve_floor", 0.25), "reserve_floor", 0.0, 1.0)
+	if not reserve_floor_check["ok"]:
+		return reserve_floor_check
 
 	# Deliveries
 	var deliveries_raw: Variant = raw.get("deliveries")
@@ -457,9 +533,18 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 		if str(seen_cells[dcell]["kind"]) != "landing_pad":
 			return _fail("invalid_schema",
 				"Delivery schedule references non-landing-pad building #%d." % bid)
+		var interval_check := _require_number(
+			d.get("interval", ColonySimulation.SUPPLY_DELIVERY_INTERVAL),
+			"deliveries[%d].interval" % i,
+			ColonySimulation.DELIVERY_VISIT_DURATION,
+			ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MAX
+		)
+		if not interval_check["ok"]:
+			return interval_check
+		var interval_val: float = interval_check["value"]
 		var ct_check := _require_number(
 			d.get("cycle_time"), "deliveries[%d].cycle_time" % i,
-			0.0, ColonySimulation.SUPPLY_DELIVERY_INTERVAL
+			0.0, interval_val
 		)
 		if not ct_check["ok"]:
 			return ct_check
@@ -474,6 +559,7 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 			"building_id": bid,
 			"cell": [dcell.x, dcell.y],
 			"cycle_time": float(ct_check["value"]),
+			"interval": interval_val,
 			"visit_id": int(vid_check["value"]),
 			"cargo_credited": bool(cc_val),
 		})
@@ -521,8 +607,11 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 				"last_report": str(last_report_val),
 			},
 			"next_id": next_id,
+			"reserve_policy": str(reserve_policy_raw),
+			"reserve_floor": float(reserve_floor_check["value"]),
 			"graded": normalized_graded,
 			"buildings": normalized_buildings,
+			"power_lines": normalized_power_lines,
 			"deliveries": normalized_deliveries,
 		},
 	}

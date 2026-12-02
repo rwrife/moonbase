@@ -25,7 +25,8 @@ scenes/main.tscn                 # Composition entry point
 scripts/
   main.gd                       # Fixed clock, commands, save/autosave lifecycle and component wiring
   building_catalog.gd           # Building definitions
-  colony_simulation.gd          # State, validation, networks, deliveries, economy, charter and state export/import
+  colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
+  utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -79,30 +80,18 @@ Commit script `.gd.uid` sidecars; ignore `.godot/` and generated build outputs.
 - Signals communicate changed state and explicit notifications. The HUD does
   not independently calculate production or alter authoritative state.
 
-## Shared utility network: first playable
+## Standardized connectors and layered utility network solver
 
-Each occupied tile, including a utility link, is a node. Orthogonal adjacency
-creates an edge. Diagonal placement does not connect. Discover components using
-a visited set and queue; rebuild after construction or demolition.
+Every building declares local `service_ports` and `power_ports` in `BuildingCatalog`, rotated by its integer `facing` (`0..3` in 90° steps around `+Y`). Two orthogonally adjacent cells connect on a layer only when matching ports face each other and neither building is `isolated`. Diagonal placement never connects.
 
-For each component:
+`ColonySimulation.recalculate()` builds per-layer directional port maps (including elevated `power_lines` as power-only conduits that can coexist on top of `tunnel` tiles as crossings) and delegates evaluation to [`UtilityNetwork`](../scripts/utility_network.gd):
 
-1. Sum available power, accounting for the artificial day/night cycle.
-2. Sum power demand. If overloaded, shut powered consumers down together.
-3. Evaluate powered ice extraction, then compare water supply with demand.
-4. Evaluate powered, watered life support; reactors independently produce heat.
-5. Check habitat oxygen, water, heat, and power requirements.
-6. Mark module status and identify shortages for inspection and HUD warnings.
-7. Permit lab/refinery production only when powered and a nonempty crew is safe.
+1. **Per-layer topology (`power`, `water`, `oxygen`, `heat`):** Each layer discovers connected components independently in deterministic sorted `(x, y)` cell order. `power_networks` track the electrical grid (mated Power Connectors + `power_lines`); `service_networks` (`networks`) track pressurized service corridors (strictly mated Service Connectors, `tunnel` corridors, and `support_hub` 4-way adapters).
+2. **Deterministic snapshot fixed-point:** Evaluation starts from a conservative snapshot where only unconditional, operational, non-isolated generators/links are active, then runs a bounded fixed-point loop (`MAX_ITERATIONS = 16`). Each iteration reads only the previous snapshot so dictionary order never affects results. Oscillating dependency cycles are detected by state signature and resolved conservatively to the intersection of the cycle.
+3. **Priority shedding, storage conservation, and crew access:** Each layer allocates effective generation (after optional transport losses and bottleneck caps) plus available storage discharge strictly by priority tier (`Life Support` -> `Habitats` -> `Production`) and sorted `(x, y)` order. Under `protect_essential`, storage below `reserve_floor` is reserved for life support and habitats. `apply_storage_step` charges from surplus and deducts used discharge once per simulation day without creating resources. Staffed production modules (`lab`, `mine`) additionally require service-corridor access to safe crew (`crew_access`).
+4. **Cause-chain diagnostics:** Network summaries expose `shortages`, `causes` (tracing downstream water/oxygen/heat failures to upstream power/night/damage), `shed_cells`, per-layer `storage`, and estimated `reserve_days`.
 
-Evaluate from a snapshot rather than dictionary iteration order. Disconnected
-components cannot share supply, even if total colony production exceeds total
-demand. Colony-wide totals are informational only; display component deficits
-so healthy totals cannot mask an isolated habitat.
-
-The first version has no tanks, batteries, pressure, transport capacity, or
-separate network layers. The network upgrade issue introduces those features
-with explicit priorities, storage accounting, and failure cascades.
+Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and interactive isolation controls build on this unified solver in follow-up PRs.
 
 ## Construction and camera
 

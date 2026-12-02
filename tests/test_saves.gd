@@ -65,7 +65,7 @@ func test_round_trip_and_determinism() -> void:
 
 	var sim := ColonySimulation.new()
 	sim.reset(4242, "colony-test-alpha")
-	check(sim.place("reactor", Vector2i(0, 1)), "Place reactor")
+	check(sim.place("reactor", Vector2i(0, -1)), "Place reactor")
 	check(sim.place("lab", Vector2i(1, 1)), "Place lab")
 	check(sim.place("mine", Vector2i(1, 0)), "Place mine")
 	check(sim.place("landing_pad", Vector2i(3, -2)), "Place second landing pad")
@@ -197,7 +197,7 @@ func test_v1_migration_fixtures() -> void:
 			{"cell": [1, 1], "id": 7, "kind": "lab", "build_progress": 0.5, "condition": "operational", "repair_progress": 1.0},
 		],
 		"deliveries": [
-			{"building_id": 5, "cell": [0, -2], "cycle_time": 4.5, "visit_id": 3, "cargo_credited": false},
+			{"building_id": 5, "cell": [0, -2], "cycle_time": 18.5, "visit_id": 3, "cargo_credited": false},
 		],
 	}
 	var write_res := backend.write_text_atomic(

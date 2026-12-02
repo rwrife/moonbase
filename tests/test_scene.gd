@@ -36,39 +36,65 @@ func run() -> void:
 	game.set_process(false)
 	await process_frame
 	game.configure_save_store(ColonySaveStore.new(SaveStorageBackend.MemoryBackend.new()))
-	check(game.site.models.size() == 5, "Scene must display starter modules including landing pad")
+	check(game.site.models.size() == 6, "Scene must display starter modules including 4-Way adapter and landing pad")
 	check_module_visuals(game)
+	check_day_night_fade(game)
+	check_connectors_and_power_lines_visuals(game)
 	check_structure_states(game)
 	await check_landing_pad_and_supply_ships(game)
 	await check_save_load_and_recovery_ui(game)
+	await check_capcom_hud_and_overhead_map(game)
 	check(game.camera_rig.camera.projection == Camera3D.PROJECTION_ORTHOGONAL,
 		"Gameplay camera must be orthographic")
 	for entry in [
 		["pan_left", KEY_LEFT], ["pan_right", KEY_RIGHT],
-		["pan_up", KEY_UP], ["pan_down", KEY_DOWN]
+		["pan_up", KEY_UP], ["pan_down", KEY_DOWN],
+		["rotate_cw", KEY_R]
 	]:
 		var events := InputMap.action_get_events(entry[0])
-		check(events[1].physical_keycode == entry[1], "Arrow key mapping must match " + entry[0])
+		var idx := 0 if entry[0] == "rotate_cw" else 1
+		check(events[idx].physical_keycode == entry[1], "Key mapping must match " + entry[0])
 	var button: Button = game.hud.tool_buttons["reactor"]
 	await click(button.get_global_rect().get_center())
 	check(game.tool == "reactor", "HUD must select construction mode")
-	check(game.simulation.buildings.size() == 5, "UI clicks must not place world modules")
+	check(game.simulation.buildings.size() == 6, "UI clicks must not place world modules")
 	var build_screen := game.camera_rig.camera.unproject_position(
-		game.site.surface_position(Vector2i(0, 1)))
+		game.site.surface_position(Vector2i(0, -1)))
 	await click(build_screen)
-	check(game.site.models.size() == 6, "Construction must synchronize world visuals")
+	check(game.site.models.size() == 7, "Construction must synchronize world visuals")
 	var credits: float = game.simulation.credits
 	await click(build_screen)
-	check(game.simulation.credits == credits and game.site.models.size() == 6,
+	check(game.simulation.credits == credits and game.site.models.size() == 7,
 		"Clicking an occupied cell must not charge or add a duplicate visual")
 	check(game.hud.event_log.text == "This tile is occupied.", "World rejection must reach HUD")
 	game.select_tool("")
-	game.activate_cell(Vector2i(0, 1))
+	check(not game.site.selection_box.visible and not game.hud.details_panel.visible,
+		"Ground selection box and details panel must start hidden")
+	game.activate_cell(Vector2i(0, -1))
 	check("Fission reactor" in game.hud.inspector.text, "Selection must inspect local module")
+	check(game.site.selection_box.visible, "Selecting a module must show the ground selection box")
+	var expected_pos := game.site.surface_position(Vector2i(0, -1))
+	check(is_equal_approx(game.site.selection_box.position.x, expected_pos.x)
+		and is_equal_approx(game.site.selection_box.position.z, expected_pos.z)
+		and game.site.selection_box.position.y > expected_pos.y,
+		"Ground selection box must align with the selected module's ground pad")
+	check(game.hud.details_panel.visible and game.hud.details_title.text == "MODULE DETAILS",
+		"Selecting a module must display the module details panel")
+	check("Cost: 600 cr" in game.hud.inspector.text and "Upkeep: 6 cr/d" in game.hud.inspector.text
+		and "+24 power" in game.hud.inspector.text and "Condition: Operational" in game.hud.inspector.text,
+		"Details panel must show module properties and outputs")
+	game.hud.close_details_button.pressed.emit()
+	check(not game.site.selection_box.visible and not game.hud.details_panel.visible,
+		"Closing the details panel must clear selection and hide the ground box")
+	game.activate_cell(Vector2i(0, -1))
+	check(game.site.selection_box.visible and game.hud.details_panel.visible,
+		"Re-selecting a module must restore the ground box and details panel")
 	game.select_tool("demolish")
-	game.activate_cell(Vector2i(0, 1))
+	game.activate_cell(Vector2i(0, -1))
 	await process_frame
-	check(game.site.models.size() == 5, "Demolition must remove visual module")
+	check(game.site.models.size() == 6, "Demolition must remove visual module")
+	check(not game.site.selection_box.visible and not game.hud.details_panel.visible,
+		"Demolishing the selected module must hide the ground selection box and details panel")
 	var pad := Vector2i(4, -4)
 	var rough := game.site.terrain.pad_targets.has(pad)
 	var hidden_before := _visible_rocks(game.site, pad)
@@ -88,6 +114,9 @@ func run() -> void:
 	game.select_tool("")
 	game.activate_cell(blocked)
 	check("Immovable" in game.hud.inspector.text, "Inspector must describe immovable terrain")
+	check(not game.site.selection_box.visible and game.hud.details_panel.visible
+		and game.hud.details_title.text == "TILE DETAILS",
+		"Selecting an empty/blocked tile must hide the module selection box and show tile details")
 	game.toggle_pause()
 	for i in range(8):
 		game.advance(0.25)
@@ -97,25 +126,28 @@ func run() -> void:
 	check(game.speed == 1, "HUD must select 1x speed")
 	for i in range(4):
 		game.advance(0.25)
-	check(game.simulation.day == 2, "1x must tick once per second")
+	check(game.simulation.day == 1, "1x clock must move slower than one day per second")
+	for i in range(12):
+		game.advance(0.25)
+	check(game.simulation.day == 2, "1x must tick once every SECONDS_PER_DAY seconds")
 	game.hud.speed_buttons[4].pressed.emit()
 	check(game.speed == 4, "HUD must select 4x speed")
 	for i in range(4):
 		game.advance(0.25)
-	check(game.simulation.day == 6, "4x must tick four times per second")
+	check(game.simulation.day == 3, "4x must tick four times faster than 1x")
 	game.advance(60)
-	check(game.simulation.day == 7, "Background gaps must not fast-forward the colony")
+	check(game.simulation.day == 3, "Background gaps must not fast-forward the colony")
 	game.restart()
 	check(not game.site.terrain.pad_targets.has(pad) and _visible_rocks(game.site, pad) == hidden_before,
 		"Restart must restore undisturbed regolith and rocks")
 	check(game.simulation.day == 1 and game.speed == 1 and not game.paused,
 		"Restart must clear clock, pause, speed and scenario")
-	game.simulation.demolish(Vector2i(0, 0))
-	game.simulation.place("reactor", Vector2i(0, 0))
+	game.simulation.demolish(Vector2i(0, 1))
+	game.simulation.place("reactor", Vector2i(0, 1))
 	game.restart()
-	check(game.site.models[Vector2i(0, 0)].get_meta("kind") == "solar",
+	check(game.site.models[Vector2i(0, 1)].get_meta("kind") == "solar",
 		"Restart must replace visuals when a starter module changed type")
-	check(game.site.models[Vector2i(0, 0)].operating_time == 0.0,
+	check(game.site.models[Vector2i(0, 1)].operating_time == 0.0,
 		"Replacement starter modules must begin with a fresh animation clock")
 	var cell := Vector2i(-3, 2)
 	var screen: Vector2 = game.camera_rig.camera.unproject_position(game.site.surface_position(cell))
@@ -135,12 +167,12 @@ func run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if "--capture" in args and DisplayServer.get_name() != "headless":
 		game.restart()
-		game.simulation.place("reactor", Vector2i(0, 1))
-		game.simulation.place("lab", Vector2i(1, 1))
-		game.simulation.place("mine", Vector2i(1, 0))
+		game.simulation.place("reactor", Vector2i(0, -1))
+		game.simulation.place("lab", Vector2i(1, 0))
+		game.simulation.place("mine", Vector2i(2, 0))
 		game.camera_rig.camera.size = 27
 		game.camera_rig.rotation_degrees.y = 45
-		game.selected = Vector2i(0, 1)
+		game.selected = Vector2i(0, 0)
 		game.refresh()
 		await process_frame
 		await RenderingServer.frame_post_draw
@@ -149,7 +181,7 @@ func run() -> void:
 	game.queue_free()
 	await process_frame
 	if failures == 0:
-		print("PASS: scene, HUD, construction, clock, restart, states, supply landings and camera integration")
+		print("PASS: scene, HUD, connectors, power lines, selection panel, twilight, construction, clock, restart, states, supply landings and camera integration")
 	quit(1 if failures else 0)
 
 
@@ -162,8 +194,59 @@ func _visible_rocks(site: LunarSite, cell: Vector2i) -> int:
 	return count
 
 
+func check_connectors_and_power_lines_visuals(game: ColonyGame) -> void:
+	# Starter 4-Way adapter at (0,0) has West & South sleeves extended, East & North capped.
+	var hub: LunarModule = game.site.models[Vector2i(0, 0)]
+	check(hub._service_sleeves[BuildingCatalog.DIR_W].visible and hub._service_sleeves[BuildingCatalog.DIR_S].visible,
+		"4-Way adapter must extend sleeves toward connected West and South modules")
+	check(not hub._service_sleeves[BuildingCatalog.DIR_E].visible and hub._service_caps[BuildingCatalog.DIR_E].visible,
+		"4-Way adapter must seal unconnected East bulkhead")
+
+	# Connecting a Lab on East dynamically extends the East docking sleeve and hides the East cap.
+	game.simulation.place("lab", Vector2i(1, 0))
+	check(hub._service_sleeves[BuildingCatalog.DIR_E].visible and not hub._service_caps[BuildingCatalog.DIR_E].visible,
+		"4-Way adapter must dynamically extend East sleeve when Lab docks")
+
+	# Power line crossing over a tunnel renders both visuals independently and stays in bounds.
+	var cross_cell := Vector2i(2, 2)
+	game.simulation.place("tunnel", cross_cell)
+	game.simulation.place("power_line", cross_cell)
+	check(game.site.models.has(cross_cell) and game.site.power_line_models.has(cross_cell),
+		"Scene must render overhead Power Line alongside Connection Tunnel on crossing tile")
+	game.simulation.demolish(cross_cell)
+	check(game.site.models.has(cross_cell) and not game.site.power_line_models.has(cross_cell),
+		"Demolishing crossing must remove Power Line visual while preserving Tunnel visual")
+
+	# Verify ALL 16 bitmask states for support_hub, tunnel, and power_line stay strictly within cell bounds.
+	for kind in ["support_hub", "tunnel", "power_line"]:
+		var model := LunarModule.new()
+		game.site.add_child(model)
+		model.build(kind)
+		model.set_active(true)
+		for mask in range(16):
+			model.set_connections(mask, mask)
+			check(_fits_cell(module_bounds(model, model)),
+				"%s mask %d must stay inside cell footprint" % [kind, mask])
+		model.free()
+
+	# Verify manual rotation HUD feedback and 3D ghost module preview with port markers.
+	game.select_tool("habitat")
+	check(game.hud.facing_label.text == "Facing: Auto", "Selecting module must start in Auto facing mode")
+	game.rotate_preview()
+	check(game.manual_facing == 1 and "East" in game.hud.facing_label.text,
+		"Rotate command must advance manual facing and update HUD")
+	var masks := game.simulation.preview_connection_masks("habitat", Vector2i(1, 0), game.manual_facing)
+	game.site.show_module_preview("habitat", Vector2i(1, 0), game.manual_facing, true, true, masks)
+	check(game.site.preview_root.visible and game.site.preview_ghost != null
+		and game.site.preview_ports_root.get_child_count() > 0,
+		"3D module ghost preview must display oriented mesh and port markers")
+	game.select_tool("")
+	game.restart()
+
+
 func check_module_visuals(game: ColonyGame) -> void:
-	var solar: LunarModule = game.site.models[Vector2i(0, 0)]
+	var solar: LunarModule = game.site.models[Vector2i(0, 1)]
+	var hub: LunarModule = game.site.models[Vector2i(0, 0)]
 	var ice: LunarModule = game.site.models[Vector2i(-3, 0)]
 	var oxygen: LunarModule = game.site.models[Vector2i(-2, 0)]
 	var habitat: LunarModule = game.site.models[Vector2i(-1, 0)]
@@ -172,11 +255,13 @@ func check_module_visuals(game: ColonyGame) -> void:
 	var initial_tracking := solar.mechanism.rotation.x
 	var initial_pump := oxygen.mechanism.position.y
 	var initial_beacon := landing_pad.mechanism.rotation.y
+	var initial_hub := hub.mechanism.rotation.y
 	game.advance(0.25)
 	check(ice.mechanism.rotation.y != initial_rotation, "Powered extractor must turn its drill")
 	check(solar.mechanism.rotation.x != initial_tracking, "Sunlit array must track slowly")
 	check(oxygen.mechanism.position.y != initial_pump, "Active life support must stroke its pump")
 	check(landing_pad.mechanism.rotation.y != initial_beacon, "Active landing pad must scan its approach beacon")
+	check(hub.mechanism.rotation.y != initial_hub, "Active 4-Way adapter must scan its comms dish")
 	check(habitat.glass.emission_energy_multiplier > 0.0, "Supported habitat windows must be lit")
 	check(ice.work_light.visible, "Powered service equipment must illuminate its work area")
 	game.toggle_pause()
@@ -190,32 +275,33 @@ func check_module_visuals(game: ColonyGame) -> void:
 	var before := ice.operating_time
 	game.advance(0.1)
 	check(is_equal_approx(ice.operating_time - before, 0.4), "Animation must follow game speed")
-	game.simulation.day = 21
+	game.simulation.day = ColonySimulation.DAYLIGHT_DAYS + 1
+	game.simulation.day_accumulator = 0.0
 	game.simulation.recalculate()
 	game.refresh()
 	var night_tracking := solar.mechanism.rotation.x
 	var night_drill := ice.mechanism.rotation.y
 	game.advance(0.1)
 	check(not solar.active and not ice.active and not oxygen.active and not habitat.active,
-		"Night power loss must reach every starter module's operating state")
+		"Night power loss must reach every starter consumer's operating state")
 	check(solar.mechanism.rotation.x == night_tracking and ice.mechanism.rotation.y == night_drill,
 		"Offline solar tracking and extraction must stop")
 	check(habitat.glass.emission_energy_multiplier == 0.0, "Offline habitat windows must go dark")
 	check(not ice.work_light.visible, "Offline work lights must turn off")
 	check(oxygen.lamps.all(func(lamp: MeshInstance3D): return lamp.material_override == oxygen.unlit),
 		"Offline equipment must not show running telemetry")
-	game.simulation.place("reactor", Vector2i(0, 1))
-	var reactor: LunarModule = game.site.models[Vector2i(0, 1)]
+	game.simulation.place("reactor", Vector2i(0, -1))
+	var reactor: LunarModule = game.site.models[Vector2i(0, -1)]
 	check(reactor.active and ice.active and habitat.active and not solar.active,
 		"Night reactor must restore consumers without claiming solar generation")
-	for kind in ["link", "lab", "mine", "landing_pad"]:
+	for kind in ["support_hub", "tunnel", "power_line", "lab", "mine", "landing_pad"]:
 		var model := LunarModule.new()
 		model.build(kind)
 		model.set_active(true)
 		model.advance(0.25)
 		check(model.lamps.size() > 0, "Every module needs operating telemetry: " + kind)
-		if kind != "link":
-			check(model.mechanism != null, "Production module needs a functional mechanism: " + kind)
+		if not (kind in ["tunnel", "power_line"]):
+			check(model.mechanism != null, "Production/hub module needs a functional mechanism: " + kind)
 		model.free()
 	for model: LunarModule in game.site.models.values():
 		var bounds := module_bounds(model, model)
@@ -223,6 +309,49 @@ func check_module_visuals(game: ColonyGame) -> void:
 			"Detailed hardware must fit its construction cell: " + str(model.get_meta("kind")))
 		check(bounds.size.y >= 1.7,
 			"Starter and reactor silhouettes must be substantial: " + str(model.get_meta("kind")))
+	game.restart()
+
+
+func check_day_night_fade(game: ColonyGame) -> void:
+	game.restart()
+	check(is_equal_approx(game.site.sun.light_energy, LunarSite.DAY_ENERGY),
+		"New game must start with full daylight energy")
+	game.simulation.day = ColonySimulation.DAYLIGHT_DAYS - 1
+	game.simulation.day_accumulator = 0.5
+	game.refresh()
+	var prev_energy := game.site.sun.light_energy
+	check(is_equal_approx(prev_energy, LunarSite.DAY_ENERGY),
+		"Dusk start must still be at full daylight energy")
+	var saw_intermediate := false
+	for i in range(24):
+		game.advance(0.25)
+		var energy := game.site.sun.light_energy
+		check(energy <= prev_energy + 0.0001, "Dusk lighting must fade monotonically downward")
+		if energy < LunarSite.DAY_ENERGY - 0.1 and energy > LunarSite.NIGHT_ENERGY + 0.1:
+			saw_intermediate = true
+		prev_energy = energy
+	check(saw_intermediate, "Dusk transition must pass through intermediate faded lighting")
+	check(is_equal_approx(game.site.sun.light_energy, LunarSite.NIGHT_ENERGY),
+		"Dusk transition must settle at night lighting energy")
+	game.simulation.day = ColonySimulation.CYCLE_DAYS
+	game.simulation.day_accumulator = 0.25
+	game.refresh()
+	var mid_dawn_energy := game.site.sun.light_energy
+	check(mid_dawn_energy > LunarSite.NIGHT_ENERGY + 0.1 and mid_dawn_energy < LunarSite.DAY_ENERGY - 0.1,
+		"Dawn midpoint must render intermediate lighting")
+	game.toggle_pause()
+	game.advance(0.25)
+	check(is_equal_approx(game.site.sun.light_energy, mid_dawn_energy),
+		"Pause must freeze day/night lighting transition")
+	game.toggle_pause()
+	prev_energy = game.site.sun.light_energy
+	for i in range(12):
+		game.advance(0.25)
+		var energy := game.site.sun.light_energy
+		check(energy >= prev_energy - 0.0001, "Dawn lighting must fade monotonically upward")
+		prev_energy = energy
+	check(is_equal_approx(game.site.sun.light_energy, LunarSite.DAY_ENERGY),
+		"Dawn transition must settle back at full daylight energy")
 	game.restart()
 
 
@@ -235,7 +364,6 @@ func check_structure_states(game: ColonyGame) -> void:
 		model.set_active(true)
 		var pristine_white_v := model.white.albedo_color.v
 
-		# 0% build progress: foundation visible, primary body hidden, construction rig shown.
 		model.set_build_progress(0.0)
 		check(model.foundation_root.visible and model.construction_rig.visible,
 			"0%% construction must show foundation and construction rig: " + kind)
@@ -246,7 +374,6 @@ func check_structure_states(game: ColonyGame) -> void:
 		check(_fits_cell(module_bounds(model, model)),
 			"0%% construction state must fit cell footprint: " + kind)
 
-		# 50% build progress: progressive reveal + crane arm moves when advancing.
 		model.set_build_progress(0.5)
 		var visible_at_50 := _count_visible_body_parts(model)
 		check(visible_at_50 > 0 and visible_at_50 < model._body_parts.size(),
@@ -258,13 +385,11 @@ func check_structure_states(game: ColonyGame) -> void:
 		check(_fits_cell(module_bounds(model, model)),
 			"50%% construction state must fit cell footprint: " + kind)
 
-		# 100% build progress: complete form shown, construction rig hidden.
 		model.set_build_progress(1.0)
 		check(not model.construction_rig.visible, "100%% build must hide construction rig: " + kind)
 		check(_count_visible_body_parts(model) == model._body_parts.size(),
 			"100%% build must reveal all body parts: " + kind)
 
-		# Damaged state: dust-darkened surface + non-color bent panel & hazard placard + warning lamps.
 		model.set_condition(ColonySimulation.CONDITION_DAMAGED)
 		check(model.damage_rig.visible and model.hazard_placard.visible and model.bent_panel.visible,
 			"Damaged state must display non-color hazard placard and bent panel: " + kind)
@@ -274,7 +399,6 @@ func check_structure_states(game: ColonyGame) -> void:
 		check(_fits_cell(module_bounds(model, model)),
 			"Damaged state must fit cell footprint: " + kind)
 
-		# Repairing state: repair arm active + progress segments + EVA tool rack.
 		model.set_condition(ColonySimulation.CONDITION_REPAIRING, 0.6)
 		check(model.repair_rig.visible and not model.damage_rig.visible,
 			"Repairing state must show repair rig and hide damage rig: " + kind)
@@ -288,7 +412,6 @@ func check_structure_states(game: ColonyGame) -> void:
 		check(_fits_cell(module_bounds(model, model)),
 			"Repairing state must fit cell footprint: " + kind)
 
-		# Repaired back to operational: overlays hidden and pristine surface restored.
 		model.set_condition(ColonySimulation.CONDITION_OPERATIONAL)
 		check(not model.damage_rig.visible and not model.repair_rig.visible,
 			"Operational state must hide damage and repair rigs: " + kind)
@@ -298,7 +421,6 @@ func check_structure_states(game: ColonyGame) -> void:
 			"Operational state must fit cell footprint: " + kind)
 		model.free()
 
-	# Authoritative simulation driving scene visuals + pause freeze + HUD text status.
 	var hab_cell := Vector2i(-1, 0)
 	var hab_model: LunarModule = game.site.models[hab_cell]
 	game.simulation.set_building_build_progress(hab_cell, 0.5)
@@ -344,7 +466,6 @@ func check_landing_pad_and_supply_ships(game: ColonyGame) -> void:
 	check("Supplies 0 t" in game.hud.stats.text, "HUD must display initial supply stockpile")
 	check("Next landing:" in game.hud.logistics.text, "HUD must display delivery timing")
 
-	# Pause freezes ship position and supply accounting.
 	game.toggle_pause()
 	var paused_y := lander.craft.position.y
 	game.advance(0.25)
@@ -352,15 +473,13 @@ func check_landing_pad_and_supply_ships(game: ColonyGame) -> void:
 		"Pause must freeze lander motion and deliveries")
 	game.toggle_pause()
 
-	# Advance smoothly through approach and descent -> ship visibly descends before credit.
 	var y_start := lander.craft.position.y
-	for i in range(6):
+	for i in range(24):
 		game.advance(0.25)
 	check(lander.craft.position.y < y_start, "Supply ship must visibly descend toward the pad")
 	check(game.simulation.supplies == 0.0, "No supply may be credited while ship is still descending")
 
-	# Advance into delivering on deck (y == DECK_Y), then complete offload for exactly 1 credit.
-	for i in range(4):
+	for i in range(16):
 		game.advance(0.20)
 	check(is_equal_approx(game.simulation.supplies, ColonySimulation.SUPPLY_DELIVERY_AMOUNT),
 		"Completed landing must credit one supply shipment")
@@ -372,14 +491,12 @@ func check_landing_pad_and_supply_ships(game: ColonyGame) -> void:
 	check(is_equal_approx(game.simulation.supplies, ColonySimulation.SUPPLY_DELIVERY_AMOUNT),
 		"Departure motion must not double-credit supplies")
 
-	# Large background gap is clamped to 0.25s * speed (no phantom multi-delivery burst).
 	var supplies_before_gap := game.simulation.supplies
 	game.set_speed(4)
 	game.advance(120.0)
 	check(is_equal_approx(game.simulation.supplies, supplies_before_gap),
 		"Large background gap must be clamped and not trigger phantom deliveries")
 
-	# Simultaneous landing pads must have independent landers and scale deliveries cleanly.
 	var pad2_cell := Vector2i(3, -2)
 	check(game.simulation.place("landing_pad", pad2_cell), "Constructing second landing pad must succeed")
 	check(game.site.landers.size() == 2, "Second landing pad must get its own SupplyLander instance")
@@ -387,19 +504,86 @@ func check_landing_pad_and_supply_ships(game: ColonyGame) -> void:
 		"Pads must not share mutable lander instances")
 	check("Supply pads: 2 active" in game.hud.logistics.text, "HUD must show active pad count")
 
-	# Demolishing second pad removes its lander cleanly without stranding ships.
 	game.simulation.demolish(pad2_cell)
 	await process_frame
 	check(game.site.landers.size() == 1 and not game.site.landers.has(pad2_cell),
 		"Demolishing a landing pad must remove its SupplyLander")
 
-	# Restart restores single starter pad, 0 supplies, and visible approaching ship.
 	game.restart()
 	await process_frame
 	check(game.site.landers.size() == 1 and game.site.landers[pad_cell].visible
 		and game.site.landers[pad_cell].current_phase == "approaching",
 		"Restart must restore starter landing pad and approaching supply ship")
 	check(game.simulation.supplies == 0.0, "Restart must reset supplies to 0")
+
+
+func check_capcom_hud_and_overhead_map(game: ColonyGame) -> void:
+	game.restart()
+	await process_frame
+	# 1. Segmented LED gauges track real simulation totals + hover delta previews
+	var pwr_gauge: LedGauge = game.hud.led_gauges["power"]
+	var heat_gauge: LedGauge = game.hud.led_gauges["heat"]
+	check(is_equal_approx(pwr_gauge.supply, 12.0) and is_equal_approx(pwr_gauge.demand, 9.0),
+		"Power LED gauge must mirror starter supply and demand")
+	check(pwr_gauge.status_tag() == "OK", "Power gauge must report OK with surplus")
+	game.hud._on_tool_hovered("reactor")
+	check(is_equal_approx(pwr_gauge.preview_delta, 24.0) and is_equal_approx(heat_gauge.preview_delta, 12.0),
+		"Hovering Reactor card must preview +24 power and +12 heat deltas on LED gauges")
+	game.hud._on_tool_hovered("")
+	check(is_zero_approx(pwr_gauge.preview_delta), "Clearing hover must reset LED gauge delta")
+
+	# 2. BuildDeck category filtering & Rotate [R] control
+	game.hud.build_deck.set_category("power")
+	check(game.hud.tool_buttons["reactor"].visible and game.hud.tool_buttons["solar"].visible
+		and not game.hud.tool_buttons["lab"].visible,
+		"Power category must show power modules and hide ops modules")
+	game.hud.build_deck.set_category("links")
+	check(game.hud.tool_buttons["support_hub"].visible and game.hud.tool_buttons["tunnel"].visible
+		and game.hud.tool_buttons["power_line"].visible and not game.hud.tool_buttons["reactor"].visible,
+		"Links category must show standardized connector tools")
+	game.hud.build_deck.set_category("all")
+	check(game.hud.tool_buttons["lab"].visible and game.hud.tool_buttons["mine"].visible,
+		"All category must restore every module card")
+	check(game.hud.rotate_button != null and game.hud.facing_label != null and "Auto" in game.hud.facing_label.text,
+		"CAPCOM build deck must expose Rotate [R] facing control")
+
+	# 3. OverheadMap click-to-pan, lens switching, and collapse toggle
+	var radar_rect: Rect2 = game.hud.overhead_map.radar_canvas.get_global_rect()
+	check(radar_rect.size.x >= 180.0 and radar_rect.size.y >= 180.0,
+		"Overhead radar canvas must have substantial interactive size")
+	var cam_before := game.camera_rig.position
+	await click(radar_rect.position + radar_rect.size * Vector2(0.82, 0.22))
+	check(game.camera_rig.position.distance_to(cam_before) > 2.0,
+		"Clicking overhead radar must pan camera toward clicked lunar sector")
+	game.camera_command("Home")
+	check(game.camera_rig.position == Vector3.ZERO, "Home camera command must recenter outpost")
+	game.hud.overhead_map.set_lens("power")
+	check(game.hud.overhead_map.current_lens == "power", "Overhead map lens must switch to power")
+	game.hud.overhead_map.set_lens("all")
+	game.hud.toggle_overhead_map()
+	check(game.hud.overhead_map.collapsed and not game.hud.overhead_map.body_box.visible,
+		"Toggling overhead map must collapse radar body")
+	game.hud.toggle_overhead_map()
+	check(not game.hud.overhead_map.collapsed and game.hud.overhead_map.body_box.visible,
+		"Toggling overhead map again must restore radar body")
+
+	# 4. CAPCOM CommsBanner escalation and 1-click Focus Problem action
+	game.simulation.place("reactor", Vector2i(0, -1))
+	game.simulation.set_building_condition(Vector2i(0, -1), ColonySimulation.CONDITION_DAMAGED)
+	game.simulation.report("Life-support alert: Reactor #7 damaged!")
+	check(game.hud.comms_banner.severity == "critical" and game.hud.comms_banner.action_button.visible,
+		"Damaged module alert must escalate CAPCOM comms to critical with 1-click action")
+	game.hud.comms_banner.action_button.pressed.emit()
+	check(game.selected == Vector2i(0, -1) and game.hud.details_panel.visible,
+		"Clicking FOCUS PROBLEM must select and inspect the damaged module")
+
+	# 5. 3D adjacency link previews when hovering next to existing modules
+	game.site.show_preview(Vector2i(1, 0), true, true)
+	game.site.show_preview_links(Vector2i(1, 0), game.simulation, true)
+	check(game.site.preview_links[Vector2i.LEFT].visible and not game.site.preview_links[Vector2i.RIGHT].visible,
+		"3D build preview must highlight adjacent utility link connections")
+	game.site.hide_preview_links()
+	game.restart()
 
 
 func _count_visible_body_parts(model: LunarModule) -> int:
@@ -443,11 +627,11 @@ func check_save_load_and_recovery_ui(game: ColonyGame) -> void:
 
 	# Build Colony A, grade terrain, advance time past an autosave milestone, and manually save via HUD.
 	var colony_a_id := game.simulation.colony_id
-	check(game.simulation.place("reactor", Vector2i(0, 1)), "Place Colony A reactor")
+	check(game.simulation.place("reactor", Vector2i(0, -1)), "Place Colony A reactor")
 	check(game.simulation.bulldoze(Vector2i(4, -4)), "Grade Colony A extra pad")
 	game.set_speed(4)
-	for i in range(6):
-		game.advance(0.25) # +6 days -> Day 7, triggers interval autosave
+	for i in range(24):
+		game.advance(0.25) # +6 days at 4s/day -> Day 7, triggers interval autosave
 	check(game.simulation.day == 7, "Colony A should reach Day 7")
 	check(mem.key_exists(ColonySaveStore.primary_key(ColonySaveStore.SLOT_AUTOSAVE)),
 		"Reaching autosave interval must populate autosave slot")
@@ -458,8 +642,8 @@ func check_save_load_and_recovery_ui(game: ColonyGame) -> void:
 
 	# Mutate Colony A further (Day 10 + extra lab), save again to create Day 7 backup.
 	check(game.simulation.place("lab", Vector2i(1, 1)), "Place Colony A lab")
-	for i in range(3):
-		game.advance(0.25) # +3 days -> Day 10
+	for i in range(12):
+		game.advance(0.25) # +3 days at 4s/day -> Day 10
 	game.hud.save_button.pressed.emit()
 	check(game.last_save_result["ok"] and mem.key_exists(ColonySaveStore.backup_key(ColonySaveStore.SLOT_MANUAL)),
 		"Second manual save must rotate previous save into backup")
@@ -467,7 +651,7 @@ func check_save_load_and_recovery_ui(game: ColonyGame) -> void:
 	# Restart starts Colony B without overwriting Colony A's manual or autosave slots.
 	game.restart()
 	await process_frame
-	check(game.simulation.colony_id != colony_a_id and game.site.models.size() == 5,
+	check(game.simulation.colony_id != colony_a_id and game.site.models.size() == 6,
 		"Restart must create a distinct new colony and restore starter visuals")
 	check(not game.site.terrain.pad_targets.has(Vector2i(4, -4)),
 		"Restart must clear Colony A graded pad")
@@ -484,7 +668,7 @@ func check_save_load_and_recovery_ui(game: ColonyGame) -> void:
 	await process_frame
 	check(game.last_save_result["ok"] and game.simulation.colony_id == colony_a_id,
 		"HUD Load Auto must recover Colony A after restart")
-	check(game.site.models.has(Vector2i(0, 1)) and game.site.terrain.pad_targets.has(Vector2i(4, -4)),
+	check(game.site.models.has(Vector2i(0, -1)) and game.site.terrain.pad_targets.has(Vector2i(4, -4)),
 		"Loading save must restore 3D modules and graded terrain pads")
 	check(not game.hud.confirm_overwrite_button.visible,
 		"Successful load must clear pending overwrite prompt")

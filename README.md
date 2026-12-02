@@ -10,7 +10,7 @@ The playable foundation includes a procedural, deformable lunar surface
 (heightfield regolith with craters, rocks, pebbles, immovable landmark craters and
 boulders, and bulldozer grading), nine building types (including a starter landing
 pad with recurring SELENE supply lander visits delivering +4 t supplies every
-6 days per operational pad), grid construction and demolition, local utility
+14-26 days per operational pad), grid construction and demolition, local utility
 networks, lunar night, crew morale, upkeep, funding, science, exports, and a
 founding charter objective. Original procedural buildings feature spacecraft-style
 pressure hulls, thermal insulation, plumbing, radiator fins, solar cells,
@@ -21,6 +21,14 @@ Research trees, detailed utility storage/crew/logistics, hazards beyond night,
 campaign, production art, and audio are future work in [the issue roadmap](docs/ROADMAP.md).
 
 ## Run
+
+### Play in Browser (GitHub Pages)
+
+Every push to `main` exports and publishes the single-threaded Godot 4.7.2 WebGL2
+build to **https://rwrife.github.io/moonbase/** via
+[`.github/workflows/pages.yml`](.github/workflows/pages.yml).
+
+### Run Locally (Desktop)
 
 Install **standard Godot 4.7.2 stable** (not .NET), import `project.godot`, and
 press **F5**. For command-line use:
@@ -40,24 +48,28 @@ Render look-development screenshots (needs a display, e.g. `xvfb-run -a`) with
 
 ## Play
 
-Select a building in the right panel and click an empty tile. Orthogonally
+Select a module from the bottom **CAPCOM Build Deck** (hover any card to preview
+live utility deltas on the top LED gauges) and click an empty tile. Orthogonally
 adjacent modules and utility links exchange power, water, oxygen, and heat.
 Diagonal neighbors do not connect. Ice extractors require the frost-tinted ice
-deposit (shown blue in the build-mode grid). **Bulldoze pad** (15 cr) clears rocks
-and levels rough regolith; construction grades its own pad for free. Immovable
-landmark craters and boulders (red in the build grid) cannot be cleared or built on.
-Cancel the tool to inspect a module's **local** utility supply and shortages.
+deposit (shown blue in the build-mode grid and bottom-left **Orbital Radar**).
+**Bulldoze** (15 cr) clears rocks and levels rough regolith; construction grades
+its own pad for free. Immovable landmark craters and boulders cannot be cleared
+or built on. Click or drag the **Orbital Radar** to pan the camera across the
+site, or cancel the active tool to inspect a module's local utility network.
 
 | Control | Action |
 | --- | --- |
 | WASD / arrow keys | Pan camera |
+| Orbital Radar click / drag | Jump or pan camera across the 21x21 site |
 | Q / E | Orbit camera |
 | Mouse wheel | Zoom |
+| M | Collapse / expand Orbital Radar |
 | Left click | Build, bulldoze, demolish, or inspect |
-| Right click / Esc | Cancel construction tool |
+| Right click / Esc | Cancel construction tool / close details |
 | Space | Pause / resume |
 | 1 / 2 / 3 | Set 1x / 2x / 4x speed |
-| HUD buttons | Tools, camera, pause, speed, restart, save/load & backup recovery |
+| HUD controls | Build deck, radar lenses, comms actions, pause, speed, reset, save/load & backup recovery |
 
 One simulated day takes one second at 1x. Days 21-30 of each artificial 30-day
 cycle are dark; this is a **game rule**, not real lunar illumination. Solar
