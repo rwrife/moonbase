@@ -11,6 +11,10 @@ signal pause_requested
 signal speed_requested(value: int)
 signal restart_requested
 signal camera_requested(command: String)
+signal save_requested
+signal load_requested(slot_id: String)
+signal confirm_overwrite_requested
+signal restore_backup_requested
 signal focus_cell_requested(cell: Vector2i)
 signal world_pan_requested(world_xz: Vector2)
 signal demolish_cell_requested(cell: Vector2i)
@@ -18,6 +22,7 @@ signal demolish_cell_requested(cell: Vector2i)
 var stats: Label
 var utilities: Label
 var logistics: Label
+var save_status: Label
 var objective: Label
 var next_step_label: Label
 var science_bar: ProgressBar
@@ -33,6 +38,11 @@ var tool_label: Label
 var facing_label: Label
 var rotate_button: Button
 var pause_button: Button
+var save_button: Button
+var load_button: Button
+var load_auto_button: Button
+var confirm_overwrite_button: Button
+var restore_backup_button: Button
 var speed_buttons: Dictionary = {}
 var tool_buttons: Dictionary = {}
 var led_gauges: Dictionary = {}
@@ -55,8 +65,8 @@ func _ready() -> void:
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.theme = CapcomTheme.build_root_theme()
 	add_child(root)
-
 	_build_top_bar(root)
+	_build_save_bar(root)
 	_build_left_column(root)
 	_build_comms_banner(root)
 	_build_overhead_map(root)
@@ -123,7 +133,6 @@ func _build_top_bar(root: Control) -> void:
 	pause_button.tooltip_text = "Pause or resume simulation [Space]"
 	CapcomTheme.style_button(pause_button, CapcomTheme.STATUS_WARN, 9, 5, 6)
 	clock_box.add_child(pause_button)
-
 	for speed in [1, 2, 4]:
 		var button := _button("%dx" % speed, func(): speed_requested.emit(speed))
 		button.toggle_mode = true
@@ -136,6 +145,52 @@ func _build_top_bar(root: Control) -> void:
 	restart_btn.tooltip_text = "Restart colony scenario"
 	CapcomTheme.style_button(restart_btn, CapcomTheme.STATUS_CRIT, 8, 5, 6)
 	clock_box.add_child(restart_btn)
+
+
+func _build_save_bar(root: Control) -> void:
+	var save_panel := _panel(root, Vector2(0, 0), Vector2(1, 0), Vector4(272, 82, -344, 114))
+	save_panel.add_theme_stylebox_override("panel", CapcomTheme.make_panel_box(
+		CapcomTheme.BG_PANEL, CapcomTheme.BORDER_SUBTLE, 8, 1, 8, 4
+	))
+	var save_row := HBoxContainer.new()
+	save_row.add_theme_constant_override("separation", 6)
+	save_panel.add_child(save_row)
+
+	save_button = _button("Save", func(): save_requested.emit())
+	save_button.tooltip_text = "Save authoritative colony state to the manual slot."
+	save_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(save_button, CapcomTheme.ACCENT_CYAN, 7, 3, 5)
+	save_row.add_child(save_button)
+
+	load_button = _button("Load", func(): load_requested.emit(ColonySaveStore.SLOT_MANUAL))
+	load_button.tooltip_text = "Load colony from the manual save slot."
+	load_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(load_button, CapcomTheme.ACCENT_CYAN, 7, 3, 5)
+	save_row.add_child(load_button)
+
+	load_auto_button = _button("Load Auto", func(): load_requested.emit(ColonySaveStore.SLOT_AUTOSAVE))
+	load_auto_button.tooltip_text = "Load colony from the autosave slot."
+	load_auto_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(load_auto_button, CapcomTheme.ACCENT_CYAN, 7, 3, 5)
+	save_row.add_child(load_auto_button)
+
+	confirm_overwrite_button = _button("Confirm Overwrite", func(): confirm_overwrite_requested.emit())
+	confirm_overwrite_button.visible = false
+	confirm_overwrite_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(confirm_overwrite_button, CapcomTheme.STATUS_WARN, 7, 3, 5)
+	save_row.add_child(confirm_overwrite_button)
+
+	restore_backup_button = _button("Restore Backup", func(): restore_backup_requested.emit())
+	restore_backup_button.visible = false
+	restore_backup_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(restore_backup_button, CapcomTheme.STATUS_WARN, 7, 3, 5)
+	save_row.add_child(restore_backup_button)
+
+	save_status = _label("Saves: ready", 11)
+	save_status.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	save_status.clip_text = true
+	save_status.add_theme_color_override("font_color", Color(0.68, 0.84, 0.92))
+	save_row.add_child(save_status)
 
 
 func _build_left_column(root: Control) -> void:
@@ -544,12 +599,22 @@ func _module_outputs(building: Dictionary, data: Dictionary, simulation: ColonyS
 				ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MIN,
 				ColonySimulation.SUPPLY_DELIVERY_INTERVAL_MAX
 			])
+		"radiator":
+			var cap := float(data.get("heat_rejection", 0.0))
+			var rejected := float(building.get("heat_rejected", 0.0))
+			var load_pct := float(building.get("heat_load", 0.0)) * 100.0
+			outputs.append("-%.1f/%.0f heat rejected (%.0f%% load)" % [rejected, cap, load_pct])
 		"support_hub":
 			outputs.append("4-way service hub + HV power bus")
 		"tunnel":
 			outputs.append("Service corridor + power bus")
 		"power_line":
 			outputs.append("HV power transmission")
+	for utility in ["power", "water", "oxygen", "heat"]:
+		var cap := float(data.get(utility + "_storage", 0.0))
+		if cap > 0.0:
+			var rate := float(data.get(utility + "_discharge_rate", cap))
+			outputs.append("%.0f %s reserve (%.0f/d)" % [cap, utility, rate])
 	return "None" if outputs.is_empty() else ", ".join(outputs)
 
 
@@ -656,6 +721,22 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	]
 	if simulation.power_lines.has(cell):
 		lines.append("Overhead HV power line crossing present (demolish removes line first).")
+	var storage_layer := str(building.get("storage_layer", ""))
+	var storage_cap := float(building.get("storage_capacity", 0.0))
+	if not storage_layer.is_empty() and storage_cap > 0.0:
+		var stored_dict: Variant = building.get("stored", {})
+		var cur_stored := float((stored_dict as Dictionary).get(storage_layer, 0.0)) if stored_dict is Dictionary else 0.0
+		var fill_pct := clampf(float(building.get("storage_fill", 0.0)), 0.0, 1.0) * 100.0
+		var flow := int(building.get("storage_flow", 0))
+		var flow_label := (
+			"OFFLINE" if not bool(building.get("active", false)) else
+			"CHARGING" if flow > 0 else
+			"DISCHARGING" if flow < 0 else
+			"IDLE"
+		)
+		lines.append("Reserve: %.1f / %.0f %s (%.0f%%)  |  Flow: %s" % [
+			cur_stored, storage_cap, storage_layer, fill_pct, flow_label
+		])
 	if building["kind"] == "landing_pad":
 		var delivery := simulation.delivery_for_cell(cell)
 		if not delivery.is_empty():
@@ -687,3 +768,20 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	var s_shortages: Array[String] = snet["shortages"]
 	lines.append("Service shortage: " + ("none" if s_shortages.is_empty() else ", ".join(s_shortages)))
 	inspector.text = "\n".join(lines)
+
+
+func update_save_status(message: String, is_error: bool = false,
+		can_confirm_overwrite: bool = false, can_restore_backup: bool = false,
+		confirm_label: String = "Confirm Overwrite",
+		backup_label: String = "Restore Backup") -> void:
+	save_status.text = message
+	save_status.tooltip_text = message
+	save_status.add_theme_color_override(
+		"font_color",
+		Color(1.0, 0.64, 0.42) if is_error else Color(0.68, 0.84, 0.92)
+	)
+	confirm_overwrite_button.text = confirm_label
+	confirm_overwrite_button.visible = can_confirm_overwrite
+	restore_backup_button.text = backup_label
+	restore_backup_button.visible = can_restore_backup
+

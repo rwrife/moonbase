@@ -157,6 +157,35 @@ static func draw_icon(canvas: CanvasItem, kind: String, center: Vector2,
 				var p1 := center + Vector2(cos(a), sin(a)) * (r * 0.36)
 				var p2 := center + Vector2(cos(a), sin(a)) * (r * 0.74)
 				canvas.draw_line(p1, p2, color, 2.6, true)
+		"radiator":
+			canvas.draw_line(center + Vector2(0, -r * 0.80), center + Vector2(0, r * 0.80), color, 2.2, true)
+			var left_wing := Rect2(center + Vector2(-r * 0.86, -r * 0.56), Vector2(r * 0.68, r * 1.12))
+			var right_wing := Rect2(center + Vector2(r * 0.18, -r * 0.56), Vector2(r * 0.68, r * 1.12))
+			canvas.draw_rect(left_wing, color * Color(1, 1, 1, 0.22), true)
+			canvas.draw_rect(right_wing, color * Color(1, 1, 1, 0.22), true)
+			canvas.draw_rect(left_wing, color, false, 1.8)
+			canvas.draw_rect(right_wing, color, false, 1.8)
+			canvas.draw_line(center + Vector2(-r * 0.52, -r * 0.56), center + Vector2(-r * 0.52, r * 0.56), color, 1.2)
+			canvas.draw_line(center + Vector2(r * 0.52, -r * 0.56), center + Vector2(r * 0.52, r * 0.56), color, 1.2)
+		"battery":
+			var body := Rect2(center + Vector2(-r * 0.52, -r * 0.56), Vector2(r * 1.04, r * 1.24))
+			canvas.draw_rect(body, color * Color(1, 1, 1, 0.20), true)
+			canvas.draw_rect(body, color, false, 1.8)
+			canvas.draw_rect(Rect2(center + Vector2(-r * 0.22, -r * 0.78), Vector2(r * 0.44, r * 0.22)), color, true)
+			for row in [-0.24, 0.06, 0.36]:
+				canvas.draw_rect(Rect2(center + Vector2(-r * 0.34, r * row), Vector2(r * 0.68, r * 0.16)), color, true)
+		"water_tank":
+			for tx in [-0.38, 0.38]:
+				var tank := Rect2(center + Vector2(r * (tx - 0.28), -r * 0.58), Vector2(r * 0.56, r * 1.22))
+				canvas.draw_rect(tank, color * Color(1, 1, 1, 0.22), true)
+				canvas.draw_rect(tank, color, false, 1.8)
+				canvas.draw_line(center + Vector2(r * (tx - 0.28), 0.0), center + Vector2(r * (tx + 0.28), 0.0), color, 1.4)
+			canvas.draw_line(center + Vector2(-r * 0.42, -r * 0.70), center + Vector2(r * 0.42, -r * 0.70), color, 2.0)
+		"oxygen_tank":
+			canvas.draw_rect(Rect2(center + Vector2(-r * 0.76, -r * 0.54), Vector2(r * 1.52, r * 1.12)), color, false, 1.6)
+			for sx in [-0.34, 0.34]:
+				canvas.draw_circle(center + Vector2(r * sx, r * 0.04), r * 0.32, color * Color(1, 1, 1, 0.25))
+				canvas.draw_arc(center + Vector2(r * sx, r * 0.04), r * 0.32, 0.0, TAU, 16, color, 1.8, true)
 		"ice":
 			var tri := PackedVector2Array([
 				center + Vector2(-r * 0.55, -r * 0.55),

@@ -23,8 +23,12 @@ const KIND_CATEGORY: Dictionary = {
 	"link": "links",
 	"solar": "power",
 	"reactor": "power",
+	"radiator": "power",
+	"battery": "power",
 	"ice": "life",
+	"water_tank": "life",
 	"oxygen": "life",
+	"oxygen_tank": "life",
 	"habitat": "life",
 	"lab": "ops",
 	"mine": "ops",
@@ -39,8 +43,12 @@ const SHORT_NAMES: Dictionary = {
 	"habitat": "Habitat",
 	"solar": "Solar",
 	"reactor": "Reactor",
+	"radiator": "Radiator",
+	"battery": "Battery",
 	"ice": "Ice Drill",
+	"water_tank": "H2O Tank",
 	"oxygen": "Life Sup",
+	"oxygen_tank": "O2 Tank",
 	"lab": "Sci Lab",
 	"mine": "Refinery",
 	"landing_pad": "Pad",
@@ -54,8 +62,12 @@ const IO_BADGES: Dictionary = {
 	"habitat": "8 Crew",
 	"solar": "+12P Day",
 	"reactor": "+24P +12H",
+	"radiator": "-1P 12H Rej",
+	"battery": "60P Store",
 	"ice": "-3P +10W",
+	"water_tank": "50W Store",
 	"oxygen": "-3P +12O",
+	"oxygen_tank": "60O Store",
 	"lab": "+1 Sci/d",
 	"mine": "+24 cr/d",
 	"landing_pad": "+4t Cargo",
@@ -152,7 +164,7 @@ func _ready() -> void:
 
 	# Visual building card deck
 	cards_row = HBoxContainer.new()
-	cards_row.add_theme_constant_override("separation", 5)
+	cards_row.add_theme_constant_override("separation", 4)
 	root_box.add_child(cards_row)
 
 	for kind in BuildingCatalog.ORDER:
@@ -277,8 +289,8 @@ class BuildCardButton extends Button:
 		text = ""
 		toggle_mode = true
 		focus_mode = Control.FOCUS_NONE
-		custom_minimum_size = Vector2(86, 68)
-		CapcomTheme.style_button(self, col, 4, 4, 7)
+		custom_minimum_size = Vector2(78, 66)
+		CapcomTheme.style_button(self, col, 3, 4, 7)
 
 	func set_recommended(value: bool) -> void:
 		if recommended != value:

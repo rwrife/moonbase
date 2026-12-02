@@ -46,7 +46,7 @@ punishment. A failed connection should identify the upstream cause.
 | Power | Solar illumination, fission, storage, load priorities, cable capacity, redundancy | Solar and reactor supply, connected component demand |
 | Water | Ice extraction, purification, tanks, recycling, leakage | Powered extraction on ice, life-support demand |
 | Oxygen | Electrolysis, recycling, pressure zones, emergency reserves | Powered/watered life support, habitat demand |
-| Thermal | Heat production, transport, radiators, insulation, lunar night | Heat supply/demand in the shared network |
+| Thermal | Heat production, transport, radiators, insulation, lunar night | Heat supply/demand in the shared network plus Thermal radiator arrays rejecting excess loop heat |
 | Crew | Roles, shifts, health, morale, workload, recreation, rescue | Habitat crew count and aggregate morale |
 | Economy | Imports, export contracts, market signals, upkeep, board commitments | Credits, upkeep, automatic refinery exports and periodic grants |
 | Research | Branching technologies, science requirements, field trials | Science accumulation and founding objective only |
@@ -88,8 +88,12 @@ All buildings occupy one tile and expose a standardized **Power Connector** (HV 
 | Habitat | 250 | 2 | 2 (chainable) | 8 crew; uses 3 power, 2 water, 2 oxygen, 2 heat |
 | Solar array | 160 | 1 | 1 (terminal) | 12 power in sunlight, 0 at night |
 | Fission reactor | 600 | 6 | 1 (terminal) | 24 power, 12 heat; can wire remotely via power lines |
+| Thermal radiator | 180 | 1 | 2 (chainable) | Uses 1 power; rejects up to 12 excess thermal-loop heat with sun-feathering wings |
+| Battery bank (`battery`) | 180 | 1 | 1 (terminal) | Stores 60 power (12/d charge & discharge); buffers solar surplus for lunar night |
 | Ice extractor | 200 | 2 | 1 (terminal) | Uses 3 power; produces 10 water; ice-only placement |
+| Water tank farm (`water_tank`) | 150 | 1 | 2 (chainable) | Stores 50 water (10/d fill & draw); sustains life support during outages |
 | Life support | 220 | 2 | 2 (chainable) | Uses 3 power and 2 water; produces 12 oxygen and 4 heat |
+| Oxygen reserve (`oxygen_tank`) | 170 | 1 | 2 (chainable) | Stores 60 oxygen (12/d fill & draw); buffers breathable air reserves |
 | Science lab | 300 | 3 | 2 (chainable) | Uses 4 power; 1 science/day with power and service-corridor crew access |
 | Regolith refinery | 280 | 3 | 2 (chainable) | Uses 5 power; 2 export units/day at 12 credits/unit with power and crew access |
 | Landing pad | 240 | 0 | 1 (terminal) | Self-powered beacon; receives +4 t supplies every 14–26 days per operational pad |
