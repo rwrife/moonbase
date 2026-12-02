@@ -76,6 +76,8 @@ var networks: Array[Dictionary] = []
 var last_network_evaluation: Dictionary = {}
 var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
+## Seeded forecastable hazard, thermal-runaway and mitigation controller.
+var hazards := HazardSystem.new()
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -152,6 +154,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	charter_complete = false
 	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	reserve_floor = 0.25
+	hazards.reset()
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -204,6 +207,8 @@ func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = tru
 		"build_progress": 1.0,
 		"condition": CONDITION_OPERATIONAL,
 		"repair_progress": 1.0,
+		"repair_days_total": 2,
+		"repair_active": false,
 		"isolated": false,
 		"status_reason": "Operational",
 		"stored": {},
@@ -281,6 +286,7 @@ func set_building_condition(cell: Vector2i, condition: String,
 		return false
 	var building: Dictionary = buildings[cell]
 	building["condition"] = condition
+	building["repair_active"] = false
 	if condition == CONDITION_OPERATIONAL:
 		building["repair_progress"] = 1.0
 	elif condition == CONDITION_DAMAGED:
@@ -312,6 +318,134 @@ func set_reserve_policy(policy: String, floor_ratio: float = -1.0) -> bool:
 	if floor_ratio >= 0.0:
 		reserve_floor = clampf(floor_ratio, 0.0, 1.0)
 	recalculate()
+	changed.emit()
+	return true
+
+
+func set_hazard_severity(new_severity: String) -> bool:
+	if not hazards.set_severity(new_severity):
+		return false
+	changed.emit()
+	return true
+
+
+func set_destructive_hazards_enabled(enabled: bool) -> void:
+	hazards.set_destructive_enabled(enabled)
+	changed.emit()
+
+
+func set_hazard_seed(new_seed: int) -> void:
+	hazards.reset(new_seed, hazards.severity, hazards.destructive_enabled)
+	changed.emit()
+
+
+func set_solar_shelter(active: bool) -> void:
+	hazards.set_solar_shelter(active)
+	report("Solar shelter posture %s." % ("engaged" if active else "stood down"))
+	changed.emit()
+
+
+func repair_cost(cell: Vector2i) -> Dictionary:
+	if not buildings.has(cell):
+		return {"credits": 0.0, "days": 0}
+	return HazardSystem.repair_estimate(str(buildings[cell]["kind"]), BuildingCatalog.DATA)
+
+
+func repair_error(cell: Vector2i) -> String:
+	if not buildings.has(cell):
+		return "Select a damaged module to repair."
+	var building: Dictionary = buildings[cell]
+	var cond := str(building.get("condition", CONDITION_OPERATIONAL))
+	if cond == CONDITION_REPAIRING:
+		return "Repairs are already underway on this module."
+	if cond != CONDITION_DAMAGED:
+		return "Module does not require repair."
+	var estimate := repair_cost(cell)
+	var cost := float(estimate["credits"])
+	if credits < cost:
+		return "Need %.0f credits to start repairs." % cost
+	return ""
+
+
+func start_repair(cell: Vector2i) -> bool:
+	var err := repair_error(cell)
+	if not err.is_empty():
+		report(err)
+		return false
+	var estimate := repair_cost(cell)
+	var cost := float(estimate["credits"])
+	var days := maxi(1, int(estimate["days"]))
+	credits -= cost
+	var building: Dictionary = buildings[cell]
+	building["condition"] = CONDITION_REPAIRING
+	building["repair_progress"] = 0.0
+	building["repair_days_total"] = days
+	building["repair_active"] = true
+	_sync_delivery_for_pad_state(cell)
+	recalculate()
+	report("Repairs started (%d days, %.0f cr)." % [days, cost])
+	changed.emit()
+	return true
+
+
+func service_error(cell: Vector2i) -> String:
+	if not buildings.has(cell):
+		return "Select a module for preventive maintenance."
+	var building: Dictionary = buildings[cell]
+	if not is_building_operational(building):
+		return "Only operational modules can be serviced."
+	if credits < HazardSystem.SERVICE_COST:
+		return "Need %.0f credits for preventive maintenance." % HazardSystem.SERVICE_COST
+	return ""
+
+
+func service_building(cell: Vector2i) -> bool:
+	var err := service_error(cell)
+	if not err.is_empty():
+		report(err)
+		return false
+	credits -= HazardSystem.SERVICE_COST
+	var outcome := hazards.service_cell(cell)
+	var averted: Array = outcome.get("averted_hazard_ids", [])
+	if not averted.is_empty():
+		report("Preventive maintenance averted an imminent equipment failure.")
+	else:
+		report("Preventive maintenance completed (%.0f cr)." % HazardSystem.SERVICE_COST)
+	changed.emit()
+	return true
+
+
+func reinforce_error(cell: Vector2i) -> String:
+	if not buildings.has(cell):
+		return "Select a module to reinforce."
+	var building: Dictionary = buildings[cell]
+	if not is_building_operational(building):
+		return "Only operational modules can be reinforced."
+	if credits < HazardSystem.REINFORCE_COST:
+		return "Need %.0f credits to reinforce module." % HazardSystem.REINFORCE_COST
+	return ""
+
+
+func reinforce_building(cell: Vector2i, duration_days: int = 4) -> bool:
+	var err := reinforce_error(cell)
+	if not err.is_empty():
+		report(err)
+		return false
+	credits -= HazardSystem.REINFORCE_COST
+	hazards.reinforce_cell(cell, duration_days)
+	report("Reinforced plating installed at (%d, %d) for %d days." % [cell.x, cell.y, duration_days])
+	changed.emit()
+	return true
+
+
+func scram_reactor(cell: Vector2i) -> bool:
+	if not buildings.has(cell) or str(buildings[cell]["kind"]) != "reactor":
+		report("Select a fission reactor to SCRAM.")
+		return false
+	buildings[cell]["isolated"] = true
+	hazards.scram_reactor(cell)
+	recalculate()
+	report("Emergency SCRAM executed on reactor at (%d, %d); core cooling." % [cell.x, cell.y])
 	changed.emit()
 	return true
 
@@ -984,6 +1118,7 @@ func demolish(cell: Vector2i) -> bool:
 	credits += float(BuildingCatalog.definition(kind)["cost"]) * 0.25
 	buildings.erase(cell)
 	deliveries.erase(id)
+	hazards.on_building_removed(cell)
 	recalculate()
 	report("Module dismantled; 25% of construction cost recovered.")
 	changed.emit()
@@ -1525,6 +1660,48 @@ func _tick_day() -> void:
 				credits += 24.0
 	credits -= upkeep
 	morale = clampf(morale + (0.5 if crew_safe else -3.0), 0.0, 100.0)
+	var needs_recalc := false
+	for cell: Vector2i in buildings:
+		var building: Dictionary = buildings[cell]
+		if (
+			str(building.get("condition", CONDITION_OPERATIONAL)) == CONDITION_REPAIRING
+			and bool(building.get("repair_active", false))
+		):
+			var total_days := maxi(1, int(building.get("repair_days_total", 2)))
+			var speed := 1.0 if (crew_safe or crew == 0) else 0.5
+			var progress := minf(1.0, float(building.get("repair_progress", 0.0)) + speed / float(total_days))
+			building["repair_progress"] = progress
+			if progress >= 1.0:
+				building["condition"] = CONDITION_OPERATIONAL
+				building["repair_active"] = false
+				building["status_reason"] = "Operational"
+				_sync_delivery_for_pad_state(cell)
+				needs_recalc = true
+				report("Repairs completed at (%d, %d)." % [cell.x, cell.y])
+	var hazard_step := hazards.step_day({
+		"day": day,
+		"buildings": buildings,
+		"blocked": blocked,
+		"crew": crew,
+		"safe_crew": safe_crew,
+		"catalog": BuildingCatalog.DATA,
+	})
+	var hazard_morale := float(hazard_step.get("morale_delta", 0.0))
+	if not is_zero_approx(hazard_morale):
+		morale = clampf(morale + hazard_morale, 0.0, 100.0)
+	for dmg: Dictionary in hazard_step.get("damaged_cells", []):
+		var dcell: Vector2i = dmg["cell"]
+		if buildings.has(dcell):
+			var b: Dictionary = buildings[dcell]
+			b["condition"] = CONDITION_DAMAGED
+			b["repair_progress"] = 0.0
+			b["status_reason"] = str(dmg.get("reason", "Damaged"))
+			_sync_delivery_for_pad_state(dcell)
+			needs_recalc = true
+	for msg: String in hazard_step.get("reports", []):
+		report(msg)
+	if needs_recalc:
+		recalculate()
 	if (day - 1) % CYCLE_DAYS == 0:
 		var grant := 300.0 + minf(science * 2.0, 300.0)
 		credits += grant
@@ -1575,6 +1752,8 @@ func export_state() -> Dictionary:
 			"build_progress": float(b.get("build_progress", 1.0)),
 			"condition": str(b.get("condition", CONDITION_OPERATIONAL)),
 			"repair_progress": float(b.get("repair_progress", 1.0)),
+			"repair_days_total": int(b.get("repair_days_total", 2)),
+			"repair_active": bool(b.get("repair_active", false)),
 			"isolated": bool(b.get("isolated", false)),
 			"stored": (b.get("stored", {}) as Dictionary).duplicate(true),
 		})
@@ -1693,6 +1872,7 @@ func export_state() -> Dictionary:
 		"buildings": building_list,
 		"power_lines": power_line_list,
 		"deliveries": delivery_list,
+		"hazards": hazards.export_state(),
 	}
 
 
@@ -1796,6 +1976,8 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 			"build_progress": clampf(float(raw_b.get("build_progress", 1.0)), 0.0, 1.0),
 			"condition": condition,
 			"repair_progress": clampf(float(raw_b.get("repair_progress", 1.0)), 0.0, 1.0),
+			"repair_days_total": maxi(1, int(raw_b.get("repair_days_total", 2))),
+			"repair_active": bool(raw_b.get("repair_active", false)),
 			"isolated": bool(raw_b.get("isolated", false)),
 			"status_reason": "Operational",
 			"stored": (raw_b.get("stored", {}) as Dictionary).duplicate(true) if raw_b.get("stored") is Dictionary else {},
@@ -1860,6 +2042,10 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 			}
 			_refresh_delivery_phase(entry)
 			deliveries[int(b["id"])] = entry
+	if state.has("hazards") and state["hazards"] is Dictionary:
+		hazards.import_state(state["hazards"] as Dictionary)
+	else:
+		hazards.reset()
 	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
 	for raw_job: Dictionary in state.get("prospect_jobs", []):
 		if not (raw_job.get("cell") is Array):

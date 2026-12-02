@@ -220,7 +220,7 @@ static func _migrate_v1_to_v2(v1: Dictionary) -> Dictionary:
 		"power_lines": v1.get("power_lines", []),
 		"deliveries": v1.get("deliveries", []),
 	}
-	for opt_key in ["surveyed", "prospect_jobs", "flags"]:
+	for opt_key in ["surveyed", "prospect_jobs", "flags", "hazards"]:
 		if v1.has(opt_key):
 			v2[opt_key] = v1[opt_key]
 	return {"ok": true, "state": v2}
@@ -455,6 +455,9 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 		)
 		if not rp_check["ok"]:
 			return rp_check
+		var repair_days_check := _require_whole_int(b.get("repair_days_total", 2), "buildings[%d].repair_days_total" % i, 1)
+		if not repair_days_check["ok"]:
+			return repair_days_check
 		seen_cells[cell] = {"id": id, "kind": kind}
 		seen_ids[id] = cell
 		max_building_id = maxi(max_building_id, id)
@@ -470,6 +473,7 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 			"build_progress": float(bp_check["value"]),
 			"condition": str(cond_val),
 			"repair_progress": float(rp_check["value"]),
+			"repair_days_total": int(repair_days_check["value"]),
 			"isolated": bool(isolated_val),
 			"stored": normalized_stored,
 		})
@@ -620,6 +624,7 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 	for opt_key in [
 		"survey_seed", "surveyed", "prospect_jobs", "flags",
 		"next_flag_id", "auto_flag_discoveries", "prospect_radius_bonus",
+		"hazards",
 	]:
 		if raw.has(opt_key):
 			var v: Variant = raw[opt_key]
