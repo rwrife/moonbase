@@ -180,6 +180,10 @@ func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = tru
 		"isolated": false,
 		"status_reason": "Operational",
 		"stored": {},
+		"storage_layer": BuildingCatalog.storage_layer(canonical),
+		"storage_capacity": BuildingCatalog.storage_capacity(canonical),
+		"storage_fill": 0.0,
+		"storage_flow": 0,
 	}
 	graded[cell] = true
 	next_id += 1
@@ -280,6 +284,21 @@ func set_reserve_policy(policy: String, floor_ratio: float = -1.0) -> bool:
 	reserve_policy = policy
 	if floor_ratio >= 0.0:
 		reserve_floor = clampf(floor_ratio, 0.0, 1.0)
+	recalculate()
+	changed.emit()
+	return true
+
+
+func set_building_stored(cell: Vector2i, layer: String, amount: float) -> bool:
+	if not buildings.has(cell):
+		return false
+	var building: Dictionary = buildings[cell]
+	var cap := BuildingCatalog.storage_capacity(str(building["kind"]), layer)
+	if cap <= UtilityNetwork.EPSILON:
+		return false
+	if not building.has("stored") or not (building["stored"] is Dictionary):
+		building["stored"] = {}
+	building["stored"][layer] = clampf(amount, 0.0, cap)
 	recalculate()
 	changed.emit()
 	return true
@@ -798,6 +817,39 @@ func recalculate() -> void:
 			buildings[cell]["service_network"] = s_index
 			buildings[cell]["network"] = s_index
 	networks = service_networks
+	_refresh_storage_states(layer_graph, layer_results)
+
+
+func _refresh_storage_states(layer_graph: Dictionary, layer_results: Dictionary) -> void:
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		var kind := str(b["kind"])
+		var layer := BuildingCatalog.storage_layer(kind)
+		var cap := BuildingCatalog.storage_capacity(kind, layer)
+		b["storage_layer"] = layer
+		b["storage_capacity"] = cap
+		if layer.is_empty() or cap <= UtilityNetwork.EPSILON:
+			b["storage_fill"] = 0.0
+			b["storage_flow"] = 0
+			continue
+		var stored_dict: Variant = b.get("stored", {})
+		var cur := 0.0
+		if stored_dict is Dictionary:
+			cur = clampf(float((stored_dict as Dictionary).get(layer, 0.0)), 0.0, cap)
+		b["storage_fill"] = cur / cap
+		var flow := 0
+		if is_building_operational(b) and not bool(b.get("isolated", false)) and bool(b.get("active", false)):
+			var cell_to_comp: Dictionary = layer_graph[layer]["cell_to_component"]
+			if cell_to_comp.has(cell):
+				var comp_id := int(cell_to_comp[cell])
+				var comp_eval: Dictionary = layer_results[layer][comp_id]
+				var discharge := float(comp_eval.get("discharge_used", 0.0))
+				var charge := float(comp_eval.get("charge_planned", 0.0))
+				if discharge > UtilityNetwork.EPSILON and cur > UtilityNetwork.EPSILON:
+					flow = -1
+				elif charge > UtilityNetwork.EPSILON and cur < cap - UtilityNetwork.EPSILON:
+					flow = 1
+		b["storage_flow"] = flow
 
 
 func _build_service_network_summary(
@@ -1331,6 +1383,10 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 			"isolated": bool(raw_b.get("isolated", false)),
 			"status_reason": "Operational",
 			"stored": (raw_b.get("stored", {}) as Dictionary).duplicate(true) if raw_b.get("stored") is Dictionary else {},
+			"storage_layer": BuildingCatalog.storage_layer(kind),
+			"storage_capacity": BuildingCatalog.storage_capacity(kind),
+			"storage_fill": 0.0,
+			"storage_flow": 0,
 		}
 		graded[cell] = true
 		next_id = maxi(next_id, int(raw_b["id"]) + 1)
