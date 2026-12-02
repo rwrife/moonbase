@@ -105,7 +105,7 @@ or in-code TODO lists.
 | 0 | [#7](https://github.com/rwrife/moonbase/issues/7) | Tests/CI and export smoke checks implemented; broader platform/performance qualification remains |
 | 1A | [#32](https://github.com/rwrife/moonbase/issues/32) | Standardized Power & Service Connectors, Connection Tunnels, 4-Way Adapters and Power Lines |
 | 1B | [#33](https://github.com/rwrife/moonbase/issues/33) | Science Lab range-limited prospecting and persistent 3D survey flags |
-| 1 | [#5](https://github.com/rwrife/moonbase/issues/5) | Versioned saves and recovery |
+| 1 | [#5](https://github.com/rwrife/moonbase/issues/5) | Implemented: versioned saves, migration, atomic writes, backups, overwrite protection and Web storage |
 | 1 | [#6](https://github.com/rwrife/moonbase/issues/6) | Utility storage, capacity, priorities and failure cascades |
 | 1 | [#10](https://github.com/rwrife/moonbase/issues/10) | Forecastable hazards, multi-stage nuclear meltdown and repairs |
 | 1 | [#20](https://github.com/rwrife/moonbase/issues/20) | Structures: battery, water and oxygen storage visuals |

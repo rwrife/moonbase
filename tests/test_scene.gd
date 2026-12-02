@@ -35,13 +35,16 @@ func run() -> void:
 	root.add_child(game)
 	game.set_process(false)
 	await process_frame
+	game.configure_save_store(ColonySaveStore.new(SaveStorageBackend.MemoryBackend.new()))
 	check(game.site.models.size() == 6, "Scene must display starter modules including 4-Way adapter and landing pad")
 	check_module_visuals(game)
 	check_day_night_fade(game)
 	check_connectors_and_power_lines_visuals(game)
+	check_storage_structures_visuals(game)
 	check_structure_states(game)
 	check_thermal_radiator_array(game)
 	await check_landing_pad_and_supply_ships(game)
+	await check_save_load_and_recovery_ui(game)
 	await check_capcom_hud_and_overhead_map(game)
 	check(game.camera_rig.camera.projection == Camera3D.PROJECTION_ORTHOGONAL,
 		"Gameplay camera must be orthographic")
@@ -351,6 +354,104 @@ func check_day_night_fade(game: ColonyGame) -> void:
 		prev_energy = energy
 	check(is_equal_approx(game.site.sun.light_energy, LunarSite.DAY_ENERGY),
 		"Dawn transition must settle back at full daylight energy")
+	game.restart()
+
+
+func check_storage_structures_visuals(game: ColonyGame) -> void:
+	for kind in ["battery", "water_tank", "oxygen_tank"]:
+		var model := LunarModule.new()
+		game.site.add_child(model)
+		model.build(kind)
+		model.set_active(true)
+		check(model.storage_segments.size() == 6 and model.storage_gauge_bar != null
+			and model.storage_gauge_pointer != null,
+			"Storage structure must expose segmented gauge, physical bar, and pointer: " + kind)
+		check(model.flow_lamps.size() >= 4 and model.lamps.size() > 0 and model.mechanism != null,
+			"Storage structure must have flow lamps, telemetry lamps, and mechanism: " + kind)
+		check(model.work_light != null and model.work_light.visible,
+			"Active storage structure must enable service light: " + kind)
+
+		# Footprint and minimum height across all 4 facings and connector states.
+		for f in range(4):
+			model.set_facing(f)
+			model.set_connections(15, 15)
+			var bounds := module_bounds(model, model)
+			check(_fits_cell(bounds), "Storage structure must fit cell bounds at facing %d: %s" % [f, kind])
+			check(bounds.size.y >= 1.7, "Storage structure must meet >= 1.7m height rule: " + kind)
+
+		# Fill level indicator matches authoritative quantity with non-color cues (bar scale + pointer Y + segments).
+		model.set_storage_state(0.0, 0)
+		var empty_ptr_y := model.storage_gauge_pointer.position.y
+		var empty_bar_sy := model.storage_gauge_bar.scale.y
+		var empty_lit := model.storage_segments.filter(func(s: MeshInstance3D): return s.material_override == model.lit).size()
+
+		model.set_storage_state(0.5, 0)
+		var half_ptr_y := model.storage_gauge_pointer.position.y
+		var half_bar_sy := model.storage_gauge_bar.scale.y
+		var half_lit := model.storage_segments.filter(func(s: MeshInstance3D): return s.material_override == model.lit).size()
+
+		model.set_storage_state(1.0, 0)
+		var full_ptr_y := model.storage_gauge_pointer.position.y
+		var full_bar_sy := model.storage_gauge_bar.scale.y
+		var full_lit := model.storage_segments.filter(func(s: MeshInstance3D): return s.material_override == model.lit).size()
+
+		check(empty_lit == 0 and half_lit == 3 and full_lit == 6,
+			"Lit gauge segments must match 0%%/50%%/100%% fill: " + kind)
+		check(empty_ptr_y < half_ptr_y and half_ptr_y < full_ptr_y,
+			"Physical gauge pointer height must rise monotonically without relying on color: " + kind)
+		check(empty_bar_sy < half_bar_sy and half_bar_sy < full_bar_sy,
+			"Physical gauge bar scale must grow monotonically from empty to full: " + kind)
+
+		# Flow animation direction reverses between charging (+1) and discharging (-1) and stops when idle (0) or offline.
+		model.set_storage_state(0.5, 1)
+		var charge_t0 := model.flow_time
+		model.advance(0.25)
+		var charge_t1 := model.flow_time
+		var charge_lit := model.flow_lamps.filter(func(l: MeshInstance3D): return l.material_override == model.lit).size()
+		check(charge_t1 > charge_t0 and charge_lit > 0,
+			"Charging storage must advance flow wave inward with lit lamps: " + kind)
+
+		model.set_storage_state(0.5, -1)
+		model.advance(0.25)
+		var discharge_t := model.flow_time
+		var discharge_lit := model.flow_lamps.filter(func(l: MeshInstance3D): return l.material_override == model.warn_lit).size()
+		check(discharge_t < charge_t1 and discharge_lit > 0,
+			"Discharging storage must reverse flow direction and switch to discharge lamps: " + kind)
+
+		model.set_storage_state(0.5, 0)
+		var idle_t := model.flow_time
+		model.advance(0.25)
+		check(is_equal_approx(model.flow_time, idle_t),
+			"Idle storage must stop flow animation: " + kind)
+		check(model.flow_lamps.all(func(l: MeshInstance3D): return l.material_override == model.unlit),
+			"Idle storage must turn off flow lamps: " + kind)
+
+		model.set_storage_state(0.5, 1)
+		model.set_active(false)
+		var offline_t := model.flow_time
+		model.advance(0.25)
+		check(is_equal_approx(model.flow_time, offline_t) and not model.work_light.visible,
+			"Offline storage must freeze flow animation and disable service light: " + kind)
+		check(model.flow_lamps.all(func(l: MeshInstance3D): return l.material_override == model.unlit),
+			"Offline storage must turn off flow lamps: " + kind)
+		model.free()
+
+	# Live scene & HUD integration: place battery, verify fill/flow sync, pause freeze, and inspector text.
+	var batt_cell := Vector2i(1, 1)
+	check(game.simulation.place("battery", batt_cell), "Scene must allow placing battery bank")
+	var batt_model: LunarModule = game.site.models[batt_cell]
+	check(batt_model.storage_flow == 1, "Placed battery in daylight surplus must sync charging flow")
+	game.simulation.set_building_stored(batt_cell, "power", 30.0)
+	check(is_equal_approx(batt_model.storage_fill, 0.5), "Scene must sync authoritative storage fill to module")
+	game.activate_cell(batt_cell)
+	check("Battery bank" in game.hud.inspector.text and "Reserve: 30.0 / 60 power (50%)" in game.hud.inspector.text
+		and "Flow: CHARGING" in game.hud.inspector.text,
+		"Inspector must display battery reserve quantity and flow state")
+	game.toggle_pause()
+	var paused_flow := batt_model.flow_time
+	game.advance(0.25)
+	check(is_equal_approx(batt_model.flow_time, paused_flow), "Pause must freeze storage flow animation")
+	game.toggle_pause()
 	game.restart()
 
 
@@ -714,3 +815,111 @@ func module_bounds(node: Node3D, model: LunarModule) -> AABB:
 		if child is Node3D:
 			bounds = bounds.merge(module_bounds(child, model))
 	return bounds
+
+
+func check_save_load_and_recovery_ui(game: ColonyGame) -> void:
+	var mem := SaveStorageBackend.MemoryBackend.new()
+	game.configure_save_store(ColonySaveStore.new(mem))
+	game.restart()
+	await process_frame
+
+	# Lifecycle suspend on untouched starter colony must not create a noisy autosave.
+	var fresh_suspend := game.on_lifecycle_suspend()
+	check(not fresh_suspend["ok"] and fresh_suspend["error_code"] == "skipped_fresh",
+		"Lifecycle suspend must skip autosave on untouched Day 1 starter colony")
+
+	# Build Colony A, grade terrain, advance time past an autosave milestone, and manually save via HUD.
+	var colony_a_id := game.simulation.colony_id
+	check(game.simulation.place("reactor", Vector2i(0, -1)), "Place Colony A reactor")
+	check(game.simulation.bulldoze(Vector2i(4, -4)), "Grade Colony A extra pad")
+	game.set_speed(4)
+	for i in range(24):
+		game.advance(0.25) # +6 days at 4s/day -> Day 7, triggers interval autosave
+	check(game.simulation.day == 7, "Colony A should reach Day 7")
+	check(mem.key_exists(ColonySaveStore.primary_key(ColonySaveStore.SLOT_AUTOSAVE)),
+		"Reaching autosave interval must populate autosave slot")
+
+	await click(game.hud.save_button.get_global_rect().get_center())
+	check(game.last_save_result["ok"], "HUD Save button must save Colony A")
+	check("Saved colony (Day 7)" in game.hud.save_status.text, "HUD must report successful manual save")
+
+	# Mutate Colony A further (Day 10 + extra lab), save again to create Day 7 backup.
+	check(game.simulation.place("lab", Vector2i(1, 1)), "Place Colony A lab")
+	for i in range(12):
+		game.advance(0.25) # +3 days at 4s/day -> Day 10
+	game.hud.save_button.pressed.emit()
+	check(game.last_save_result["ok"] and mem.key_exists(ColonySaveStore.backup_key(ColonySaveStore.SLOT_MANUAL)),
+		"Second manual save must rotate previous save into backup")
+
+	# Restart starts Colony B without overwriting Colony A's manual or autosave slots.
+	game.restart()
+	await process_frame
+	check(game.simulation.colony_id != colony_a_id and game.site.models.size() == 6,
+		"Restart must create a distinct new colony and restore starter visuals")
+	check(not game.site.terrain.pad_targets.has(Vector2i(4, -4)),
+		"Restart must clear Colony A graded pad")
+
+	# Attempting to save Colony B over Colony A must be blocked and show Confirm Overwrite button.
+	game.hud.save_button.pressed.emit()
+	check(not game.last_save_result["ok"] and game.last_save_result["error_code"] == "colony_conflict",
+		"Saving Colony B over Colony A must trigger colony_conflict")
+	check(game.hud.confirm_overwrite_button.visible and "SAVE WARNING:" in game.hud.save_status.text,
+		"HUD must show explicit warning and Confirm Overwrite button on colony conflict")
+
+	# Clicking Load Auto recovers Colony A cleanly in both simulation and 3D scene.
+	game.hud.load_auto_button.pressed.emit()
+	await process_frame
+	check(game.last_save_result["ok"] and game.simulation.colony_id == colony_a_id,
+		"HUD Load Auto must recover Colony A after restart")
+	check(game.site.models.has(Vector2i(0, -1)) and game.site.terrain.pad_targets.has(Vector2i(4, -4)),
+		"Loading save must restore 3D modules and graded terrain pads")
+	check(not game.hud.confirm_overwrite_button.visible,
+		"Successful load must clear pending overwrite prompt")
+
+	# Lifecycle suspend on progressed Colony A updates autosave cleanly.
+	game.advance(0.25)
+	var suspend_res := game.on_lifecycle_suspend()
+	check(suspend_res["ok"], "Lifecycle suspend must autosave progressed same-colony session")
+
+	# Corrupt manual primary: HUD Load must display explicit error + Restore Backup without altering live state.
+	var day_before_corrupt := game.simulation.day
+	mem.store[ColonySaveStore.primary_key(ColonySaveStore.SLOT_MANUAL)] = "{corrupted_json"
+	game.hud.load_button.pressed.emit()
+	check(not game.last_save_result["ok"] and game.last_save_result["error_code"] == "corrupt_json",
+		"Loading corrupt manual save must report corrupt_json")
+	check(game.simulation.day == day_before_corrupt,
+		"Failed corrupt load must not reset or alter active colony")
+	check("LOAD ERROR:" in game.hud.save_status.text and game.hud.restore_backup_button.visible,
+		"HUD must surface corrupt save error and reveal Restore Backup button")
+
+	# Clicking Restore Backup recovers Day 7 snapshot cleanly while preserving corrupt primary.
+	game.hud.restore_backup_button.pressed.emit()
+	await process_frame
+	check(game.last_save_result["ok"] and game.simulation.day == 7,
+		"HUD Restore Backup must load the preserved Day 7 backup")
+	check(mem.store[ColonySaveStore.primary_key(ColonySaveStore.SLOT_MANUAL)] == "{corrupted_json",
+		"Backup restore must keep the corrupt primary preserved")
+
+	# Explicit Confirm Overwrite after restart succeeds and clears prompt.
+	game.restart()
+	await process_frame
+	game.hud.save_button.pressed.emit()
+	check(game.hud.confirm_overwrite_button.visible,
+		"Saving over protected corrupt file must require explicit confirmation")
+	game.hud.confirm_overwrite_button.pressed.emit()
+	check(game.last_save_result["ok"] and not game.hud.confirm_overwrite_button.visible,
+		"Clicking Confirm Overwrite must complete the explicit overwrite")
+
+	# Storage unavailable must be visibly reported in HUD.
+	mem.available = false
+	game.hud.save_button.pressed.emit()
+	check(not game.last_save_result["ok"] and game.last_save_result["error_code"] == "storage_unavailable",
+		"Unavailable storage must fail save cleanly")
+	check("SAVE ERROR:" in game.hud.save_status.text, "Storage denial must be visible in HUD")
+	mem.available = true
+
+	# Reset to clean fresh store for subsequent tests in run().
+	game.configure_save_store(ColonySaveStore.new(SaveStorageBackend.MemoryBackend.new()))
+	game.restart()
+	await process_frame
+

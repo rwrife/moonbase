@@ -36,7 +36,18 @@ const DELIVERY_VISIT_DURATION := (
 	+ DELIVERY_OFFLOAD_DURATION + DELIVERY_DEPART_DURATION
 )
 const STARTER_INITIAL_APPROACH_OFFSET := 0.2
+const PROSPECT_DURATION_DAYS := 2.0
+const NO_LAB_CELL := Vector2i(999, 999)
 
+const SAVE_SCHEMA_VERSION := SaveSchema.CURRENT_VERSION
+const DEFAULT_SITE_SEED := 1972
+const DEFAULT_SCENARIO_ID := "founding_charter"
+
+static var _colony_serial := 0
+
+var colony_id := ""
+var site_seed := DEFAULT_SITE_SEED
+var rng := RandomNumberGenerator.new()
 var buildings: Dictionary = {}
 ## Dedicated HV power lines keyed by cell (can occupy open tiles or cross over tunnels).
 var power_lines: Dictionary = {}
@@ -44,6 +55,18 @@ var power_lines: Dictionary = {}
 var graded: Dictionary = {}
 ## Cells covered by immovable landmark craters or boulders -> "crater" / "boulder".
 var blocked: Dictionary = SiteSurvey.blocked_cells(MAP_RADIUS)
+## Deterministic subsurface geology seed and generated deposit map (Vector2i -> Dictionary).
+var survey_seed: int = SiteSurvey.DEFAULT_SURVEY_SEED
+var subsurface: Dictionary = {}
+## Cells whose subsurface geology has been surveyed (Vector2i -> true).
+var surveyed: Dictionary = {}
+## Active or paused prospecting scan jobs keyed by target cell (Vector2i -> Dictionary).
+var prospect_jobs: Dictionary = {}
+## Persistent survey flags keyed by stable flag id (int -> Dictionary).
+var flags: Dictionary = {}
+var next_flag_id := 1
+var auto_flag_discoveries := true
+var prospect_radius_bonus := 0
 ## Authoritative electrical networks (traversing Power Connectors and Power Lines).
 var power_networks: Array[Dictionary] = []
 ## Authoritative service corridor networks (humans, water, oxygen, heat, resources).
@@ -61,10 +84,18 @@ var deliveries_completed := 0
 var day := 1
 var day_accumulator := 0.0
 var morale := 85.0
+var crew_health := 100.0
+var crew_roles: Dictionary = {}
 var science := 0.0
 var exports := 0.0
+var utility_storage: Dictionary = {}
+var research_unlocked: Array[String] = []
+var research_active := ""
+var research_progress := 0.0
 var crew := 0
 var safe_crew := 0
+var scenario_id := DEFAULT_SCENARIO_ID
+var scenario_flags: Dictionary = {}
 var charter_complete := false
 var last_report := ""
 var next_id := 1
@@ -74,17 +105,47 @@ func _init() -> void:
 	reset()
 
 
-func reset() -> void:
+static func _allocate_colony_id(seed_value: int) -> String:
+	_colony_serial += 1
+	return "colony-%d-%d-%d" % [seed_value, int(Time.get_unix_time_from_system()), _colony_serial]
+
+
+func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_survey_seed: int = -1) -> void:
+	site_seed = new_seed
+	colony_id = new_colony_id if not new_colony_id.is_empty() else _allocate_colony_id(site_seed)
+	rng = RandomNumberGenerator.new()
+	rng.seed = site_seed
 	buildings.clear()
 	power_lines.clear()
 	graded.clear()
 	deliveries.clear()
+	prospect_jobs.clear()
+	flags.clear()
+	next_flag_id = 1
+	if new_survey_seed >= 0:
+		survey_seed = new_survey_seed
+	elif new_seed != DEFAULT_SITE_SEED:
+		survey_seed = new_seed
+	else:
+		survey_seed = SiteSurvey.DEFAULT_SURVEY_SEED
+	subsurface = SiteSurvey.generate_subsurface_map(MAP_RADIUS, survey_seed)
+	surveyed = SiteSurvey.starter_surveyed_cells(MAP_RADIUS)
+	auto_flag_discoveries = true
+	prospect_radius_bonus = 0
+	utility_storage.clear()
+	crew_roles.clear()
+	research_unlocked.clear()
+	research_active = ""
+	research_progress = 0.0
+	scenario_id = DEFAULT_SCENARIO_ID
+	scenario_flags.clear()
 	credits = STARTING_CREDITS
 	supplies = 0.0
 	deliveries_completed = 0
 	day = 1
 	day_accumulator = 0.0
 	morale = 85.0
+	crew_health = 100.0
 	science = 0.0
 	exports = 0.0
 	next_id = 1
@@ -108,6 +169,23 @@ func reset() -> void:
 	changed.emit()
 
 
+func is_fresh_starter_state() -> bool:
+	return (
+		day == 1
+		and is_zero_approx(day_accumulator)
+		and is_equal_approx(credits, STARTING_CREDITS)
+		and is_zero_approx(supplies)
+		and deliveries_completed == 0
+		and is_zero_approx(science)
+		and is_zero_approx(exports)
+		and buildings.size() == 6
+		and power_lines.is_empty()
+		and graded.size() == 6
+		and next_id == 7
+		and not charter_complete
+	)
+
+
 func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = true) -> int:
 	var canonical := BuildingCatalog.canonical_kind(kind)
 	var id := next_id
@@ -129,6 +207,10 @@ func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = tru
 		"isolated": false,
 		"status_reason": "Operational",
 		"stored": {},
+		"storage_layer": BuildingCatalog.storage_layer(canonical),
+		"storage_capacity": BuildingCatalog.storage_capacity(canonical),
+		"storage_fill": 0.0,
+		"storage_flow": 0,
 	}
 	graded[cell] = true
 	next_id += 1
@@ -234,6 +316,21 @@ func set_reserve_policy(policy: String, floor_ratio: float = -1.0) -> bool:
 	return true
 
 
+func set_building_stored(cell: Vector2i, layer: String, amount: float) -> bool:
+	if not buildings.has(cell):
+		return false
+	var building: Dictionary = buildings[cell]
+	var cap := BuildingCatalog.storage_capacity(str(building["kind"]), layer)
+	if cap <= UtilityNetwork.EPSILON:
+		return false
+	if not building.has("stored") or not (building["stored"] is Dictionary):
+		building["stored"] = {}
+	building["stored"][layer] = clampf(amount, 0.0, cap)
+	recalculate()
+	changed.emit()
+	return true
+
+
 func _sync_delivery_for_pad_state(cell: Vector2i) -> void:
 	if not buildings.has(cell):
 		return
@@ -279,7 +376,300 @@ func is_inside(cell: Vector2i) -> bool:
 
 
 func has_ice(cell: Vector2i) -> bool:
-	return cell.x <= -3 and cell.y >= -4 and cell.y <= 4 and is_inside(cell)
+	if not is_inside(cell):
+		return false
+	if subsurface.has(cell):
+		return bool(subsurface[cell].get("ice", false))
+	return SiteSurvey.is_starter_ice_strip(cell, MAP_RADIUS)
+
+
+func is_surveyed(cell: Vector2i) -> bool:
+	return is_inside(cell) and surveyed.has(cell)
+
+
+func has_surveyed_ice(cell: Vector2i) -> bool:
+	return is_surveyed(cell) and has_ice(cell)
+
+
+func raw_subsurface_at(cell: Vector2i) -> Dictionary:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return {}
+	return (subsurface[cell] as Dictionary).duplicate(true)
+
+
+## Returns revealed subsurface geology for surveyed tiles, or {"surveyed": false} under fog-of-war.
+func subsurface_at(cell: Vector2i) -> Dictionary:
+	if not is_inside(cell):
+		return {}
+	if not is_surveyed(cell):
+		return {"surveyed": false}
+	var info := raw_subsurface_at(cell)
+	info["surveyed"] = true
+	return info
+
+
+func effective_lab_prospect_radius(cell: Vector2i) -> int:
+	if not buildings.has(cell):
+		return 0
+	var b: Dictionary = buildings[cell]
+	if str(b.get("kind", "")) != "lab":
+		return 0
+	if not is_building_operational(b) or bool(b.get("isolated", false)):
+		return 0
+	if not bool(b.get("active", false)) or not bool(b.get("powered", false)):
+		return 0
+	if not bool(b.get("crew_access", false)):
+		return 0
+	var base_r := int(BuildingCatalog.definition("lab").get("prospect_radius", SiteSurvey.BASE_LAB_PROSPECT_RADIUS))
+	return maxi(0, base_r + prospect_radius_bonus)
+
+
+func operational_labs() -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	for cell: Vector2i in buildings:
+		if effective_lab_prospect_radius(cell) > 0:
+			result.append(cell)
+	result.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
+	return result
+
+
+## Returns the closest operational Science Lab covering cell (deterministic tie-break), or NO_LAB_CELL.
+func covering_lab_for_cell(cell: Vector2i) -> Vector2i:
+	if not is_inside(cell):
+		return NO_LAB_CELL
+	var best_cell := NO_LAB_CELL
+	var best_dist_sq := INF
+	for lab_cell in operational_labs():
+		var radius := effective_lab_prospect_radius(lab_cell)
+		var d := cell - lab_cell
+		var dist_sq := float(d.x * d.x + d.y * d.y)
+		if dist_sq <= float(radius * radius) + 0.001:
+			if dist_sq < best_dist_sq - 0.0001:
+				best_dist_sq = dist_sq
+				best_cell = lab_cell
+	return best_cell
+
+
+func is_cell_in_lab_range(cell: Vector2i) -> bool:
+	return covering_lab_for_cell(cell) != NO_LAB_CELL
+
+
+func prospect_coverage_cells() -> Dictionary:
+	var covered := {}
+	for lab_cell in operational_labs():
+		var radius := effective_lab_prospect_radius(lab_cell)
+		for cell in SiteSurvey.cells_in_radius(lab_cell, radius, MAP_RADIUS):
+			covered[cell] = true
+	return covered
+
+
+func prospect_error(cell: Vector2i) -> String:
+	if not is_inside(cell):
+		return "Outside the surveyed site."
+	if is_surveyed(cell):
+		return "This tile has already been surveyed."
+	if prospect_jobs.has(cell):
+		return "A prospecting scan is already queued on this tile."
+	if covering_lab_for_cell(cell) == NO_LAB_CELL:
+		var max_r := SiteSurvey.BASE_LAB_PROSPECT_RADIUS + prospect_radius_bonus
+		return "Out of Science Lab prospecting range (requires an active, crewed Science Lab within R=%d)." % max_r
+	return ""
+
+
+func start_prospect(cell: Vector2i) -> bool:
+	var error := prospect_error(cell)
+	if not error.is_empty():
+		report(error)
+		return false
+	var lab_cell := covering_lab_for_cell(cell)
+	var lab_id := int(buildings[lab_cell]["id"])
+	prospect_jobs[cell] = {
+		"cell": cell,
+		"lab_id": lab_id,
+		"lab_cell": lab_cell,
+		"progress": 0.0,
+		"duration": PROSPECT_DURATION_DAYS,
+		"paused": false,
+		"pause_reason": "",
+	}
+	report("Prospecting scan queued at (%d, %d)." % [cell.x, cell.y])
+	changed.emit()
+	return true
+
+
+func cancel_prospect(cell: Vector2i) -> bool:
+	if not prospect_jobs.has(cell):
+		return false
+	prospect_jobs.erase(cell)
+	report("Prospecting scan cancelled at (%d, %d)." % [cell.x, cell.y])
+	changed.emit()
+	return true
+
+
+func _refresh_prospect_jobs_status() -> void:
+	for cell: Vector2i in prospect_jobs:
+		var job: Dictionary = prospect_jobs[cell]
+		var lab_cell := covering_lab_for_cell(cell)
+		if lab_cell == NO_LAB_CELL:
+			job["paused"] = true
+			job["pause_reason"] = "Paused: no active, crewed Science Lab in range."
+		else:
+			job["lab_cell"] = lab_cell
+			job["lab_id"] = int(buildings[lab_cell]["id"])
+			job["paused"] = false
+			job["pause_reason"] = ""
+
+
+func advance_prospect_jobs(elapsed_days: float) -> bool:
+	if elapsed_days <= 0.0 or prospect_jobs.is_empty():
+		return false
+	var job_cells: Array[Vector2i] = []
+	for cell: Vector2i in prospect_jobs:
+		job_cells.append(cell)
+	job_cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
+	var changed_any := false
+	for cell in job_cells:
+		if not prospect_jobs.has(cell):
+			continue
+		var job: Dictionary = prospect_jobs[cell]
+		var lab_cell := covering_lab_for_cell(cell)
+		if lab_cell == NO_LAB_CELL:
+			if not bool(job.get("paused", false)):
+				job["paused"] = true
+				job["pause_reason"] = "Paused: no active, crewed Science Lab in range."
+				changed_any = true
+			continue
+		job["lab_cell"] = lab_cell
+		job["lab_id"] = int(buildings[lab_cell]["id"])
+		job["paused"] = false
+		job["pause_reason"] = ""
+		var duration := maxf(0.1, float(job.get("duration", PROSPECT_DURATION_DAYS)))
+		var next_progress := clampf(float(job.get("progress", 0.0)) + elapsed_days / duration, 0.0, 1.0)
+		job["progress"] = next_progress
+		changed_any = true
+		if next_progress >= 1.0 - 0.000001:
+			_complete_prospect_job(cell)
+	return changed_any
+
+
+func _complete_prospect_job(cell: Vector2i) -> void:
+	prospect_jobs.erase(cell)
+	surveyed[cell] = true
+	var info := raw_subsurface_at(cell)
+	var primary := str(info.get("primary_resource", "none"))
+	var summary_parts: Array[String] = []
+	if bool(info.get("ice", false)):
+		summary_parts.append("Water Ice (%.0f%%)" % (float(info.get("ice_grade", 0.0)) * 100.0))
+	if bool(info.get("has_helium3", false)):
+		summary_parts.append("Helium-3 (%.1f ppb)" % float(info.get("helium3_ppb", 0.0)))
+	if float(info.get("ilmenite_pct", 0.0)) >= 9.0:
+		summary_parts.append("Ilmenite %.1f%%" % float(info.get("ilmenite_pct", 0.0)))
+	var landmark := str(info.get("landmark", ""))
+	if not landmark.is_empty():
+		summary_parts.append("Landmark: %s" % landmark.replace("_", " "))
+	if auto_flag_discoveries and primary != "none" and flag_at(cell).is_empty() and not buildings.has(cell):
+		var style := SiteSurvey.flag_style(primary)
+		_add_flag(cell, primary, str(style["label"]), true)
+	if summary_parts.is_empty():
+		report("Survey complete at (%d, %d): barren regolith (Ilmenite %.1f%%)." % [
+			cell.x, cell.y, float(info.get("ilmenite_pct", 0.0))
+		])
+	else:
+		report("Survey complete at (%d, %d): %s." % [cell.x, cell.y, ", ".join(summary_parts)])
+
+
+func place_flag_error(cell: Vector2i, kind: String = SiteSurvey.FLAG_NOTE) -> String:
+	if not is_inside(cell):
+		return "Outside the surveyed site."
+	if not SiteSurvey.is_valid_flag_kind(kind):
+		return "Unknown survey flag type."
+	if buildings.has(cell):
+		return "Cannot plant a survey flag on an occupied module tile."
+	if not flag_at(cell).is_empty():
+		return "This tile already has an active survey flag."
+	return ""
+
+
+func _add_flag(cell: Vector2i, kind: String, label: String, auto_placed: bool) -> int:
+	var id := next_flag_id
+	next_flag_id += 1
+	var clean_label := label.strip_edges()
+	if clean_label.is_empty():
+		clean_label = str(SiteSurvey.flag_style(kind)["label"])
+	flags[id] = {
+		"id": id,
+		"cell": cell,
+		"kind": kind,
+		"label": clean_label,
+		"auto_placed": auto_placed,
+		"stowed": false,
+	}
+	return id
+
+
+func place_flag(cell: Vector2i, kind: String = SiteSurvey.FLAG_NOTE,
+		label: String = "", auto_placed: bool = false) -> int:
+	var error := place_flag_error(cell, kind)
+	if not error.is_empty():
+		report(error)
+		return -1
+	var id := _add_flag(cell, kind, label, auto_placed)
+	report("Survey flag #%d (%s) planted at (%d, %d)." % [
+		id, str(flags[id]["label"]), cell.x, cell.y
+	])
+	changed.emit()
+	return id
+
+
+func remove_flag(flag_id: int) -> bool:
+	if not flags.has(flag_id):
+		return false
+	flags.erase(flag_id)
+	report("Survey flag #%d removed." % flag_id)
+	changed.emit()
+	return true
+
+
+func remove_flag_at(cell: Vector2i) -> bool:
+	var existing := flag_at(cell)
+	if existing.is_empty():
+		return false
+	return remove_flag(int(existing["id"]))
+
+
+func flag_at(cell: Vector2i, include_stowed: bool = false) -> Dictionary:
+	var ids: Array = flags.keys()
+	ids.sort()
+	for id: int in ids:
+		var entry: Dictionary = flags[id]
+		if entry["cell"] == cell and (include_stowed or not bool(entry.get("stowed", false))):
+			return entry
+	return {}
+
+
+func active_flags() -> Array[Dictionary]:
+	var result: Array[Dictionary] = []
+	var ids: Array = flags.keys()
+	ids.sort()
+	for id: int in ids:
+		var entry: Dictionary = flags[id]
+		if not bool(entry.get("stowed", false)):
+			result.append(entry)
+	return result
+
+
+func _stow_flags_at(cell: Vector2i) -> bool:
+	var stowed_any := false
+	for id: int in flags:
+		var entry: Dictionary = flags[id]
+		if entry["cell"] == cell and not bool(entry.get("stowed", false)):
+			entry["stowed"] = true
+			stowed_any = true
+	return stowed_any
 
 
 func has_service_port_toward(cell: Vector2i, direction: Vector2i) -> bool:
@@ -387,9 +777,12 @@ func placement_error(kind: String, cell: Vector2i) -> String:
 		return "This tile is occupied."
 	if power_lines.has(cell) and canonical != "tunnel":
 		return "Remove the power line on this tile first."
+	var def := BuildingCatalog.definition(canonical)
+	if bool(def.get("requires_survey", false)) and not is_surveyed(cell):
+		return "Unsurveyed tile: prospect within Science Lab range before extracting."
 	if canonical == "ice" and not has_ice(cell):
-		return "Ice extractors require a frosted ice-deposit tile."
-	if credits < float(BuildingCatalog.definition(canonical)["cost"]):
+		return "Ice extractors require a surveyed water-ice deposit."
+	if credits < float(def["cost"]):
 		return "Insufficient credits."
 	return ""
 
@@ -402,6 +795,7 @@ func place(kind: String, cell: Vector2i, facing: int = -1) -> bool:
 		return false
 	var canonical := BuildingCatalog.canonical_kind(kind)
 	credits -= float(BuildingCatalog.definition(canonical)["cost"])
+	_stow_flags_at(cell)
 	if canonical == "power_line":
 		_add_power_line(cell)
 	else:
@@ -508,6 +902,7 @@ func place_line_path(kind: String, cells: Array[Vector2i]) -> int:
 		return 0
 	credits -= total_cost
 	for cell in to_place:
+		_stow_flags_at(cell)
 		if canonical == "power_line":
 			_add_power_line(cell)
 		else:
@@ -747,6 +1142,40 @@ func recalculate() -> void:
 			buildings[cell]["service_network"] = s_index
 			buildings[cell]["network"] = s_index
 	networks = service_networks
+	_refresh_prospect_jobs_status()
+	_refresh_storage_states(layer_graph, layer_results)
+
+
+func _refresh_storage_states(layer_graph: Dictionary, layer_results: Dictionary) -> void:
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		var kind := str(b["kind"])
+		var layer := BuildingCatalog.storage_layer(kind)
+		var cap := BuildingCatalog.storage_capacity(kind, layer)
+		b["storage_layer"] = layer
+		b["storage_capacity"] = cap
+		if layer.is_empty() or cap <= UtilityNetwork.EPSILON:
+			b["storage_fill"] = 0.0
+			b["storage_flow"] = 0
+			continue
+		var stored_dict: Variant = b.get("stored", {})
+		var cur := 0.0
+		if stored_dict is Dictionary:
+			cur = clampf(float((stored_dict as Dictionary).get(layer, 0.0)), 0.0, cap)
+		b["storage_fill"] = cur / cap
+		var flow := 0
+		if is_building_operational(b) and not bool(b.get("isolated", false)) and bool(b.get("active", false)):
+			var cell_to_comp: Dictionary = layer_graph[layer]["cell_to_component"]
+			if cell_to_comp.has(cell):
+				var comp_id := int(cell_to_comp[cell])
+				var comp_eval: Dictionary = layer_results[layer][comp_id]
+				var discharge := float(comp_eval.get("discharge_used", 0.0))
+				var charge := float(comp_eval.get("charge_planned", 0.0))
+				if discharge > UtilityNetwork.EPSILON and cur > UtilityNetwork.EPSILON:
+					flow = -1
+				elif charge > UtilityNetwork.EPSILON and cur < cap - UtilityNetwork.EPSILON:
+					flow = 1
+		b["storage_flow"] = flow
 
 
 func _build_service_network_summary(
@@ -899,13 +1328,14 @@ func advance(elapsed_days: float) -> void:
 	if elapsed_days <= 0.0:
 		return
 	var delivery_changed := advance_deliveries(elapsed_days)
+	var prospect_changed := advance_prospect_jobs(elapsed_days)
 	day_accumulator += elapsed_days
 	var ticked := false
 	while day_accumulator >= 1.0 - 0.000001:
 		day_accumulator = maxf(0.0, day_accumulator - 1.0)
 		_tick_day()
 		ticked = true
-	if delivery_changed and not ticked:
+	if (delivery_changed or prospect_changed) and not ticked:
 		changed.emit()
 
 
@@ -1072,6 +1502,7 @@ static func phase_label(phase: String) -> String:
 
 func tick() -> void:
 	advance_deliveries(1.0)
+	advance_prospect_jobs(1.0)
 	_tick_day()
 
 
@@ -1168,21 +1599,96 @@ func export_state() -> Dictionary:
 			"visit_id": int(d["visit_id"]),
 			"cargo_credited": bool(d["cargo_credited"]),
 		})
+	var surveyed_cells: Array[Vector2i] = []
+	for cell: Vector2i in surveyed:
+		surveyed_cells.append(cell)
+	surveyed_cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
+	var surveyed_list: Array = []
+	for cell in surveyed_cells:
+		surveyed_list.append([cell.x, cell.y])
+	var job_cells: Array[Vector2i] = []
+	for cell: Vector2i in prospect_jobs:
+		job_cells.append(cell)
+	job_cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
+	var prospect_job_list: Array = []
+	for cell in job_cells:
+		var job: Dictionary = prospect_jobs[cell]
+		var lab_cell: Vector2i = job.get("lab_cell", NO_LAB_CELL)
+		prospect_job_list.append({
+			"cell": [cell.x, cell.y],
+			"lab_id": int(job.get("lab_id", -1)),
+			"lab_cell": [lab_cell.x, lab_cell.y],
+			"progress": float(job.get("progress", 0.0)),
+			"duration": float(job.get("duration", PROSPECT_DURATION_DAYS)),
+			"paused": bool(job.get("paused", false)),
+			"pause_reason": str(job.get("pause_reason", "")),
+		})
+	var flag_list: Array = []
+	var flag_ids: Array = flags.keys()
+	flag_ids.sort()
+	for fid: int in flag_ids:
+		var f: Dictionary = flags[fid]
+		var fcell: Vector2i = f["cell"]
+		flag_list.append({
+			"id": int(f["id"]),
+			"cell": [fcell.x, fcell.y],
+			"kind": str(f.get("kind", SiteSurvey.FLAG_NOTE)),
+			"label": str(f.get("label", "")),
+			"auto_placed": bool(f.get("auto_placed", false)),
+			"stowed": bool(f.get("stowed", false)),
+		})
 	return {
-		"version": 2,
-		"day": day,
-		"day_accumulator": day_accumulator,
-		"credits": credits,
-		"supplies": supplies,
-		"deliveries_completed": deliveries_completed,
-		"morale": morale,
-		"science": science,
-		"exports": exports,
-		"charter_complete": charter_complete,
-		"last_report": last_report,
+		"version": SAVE_SCHEMA_VERSION,
+		"colony_id": colony_id,
+		"site_seed": site_seed,
+		"rng": {
+			"seed": str(rng.seed),
+			"state": str(rng.state),
+		},
+		"time": {
+			"day": day,
+			"day_accumulator": day_accumulator,
+		},
+		"resources": {
+			"supplies": supplies,
+			"science": science,
+			"exports": exports,
+			"storage": utility_storage.duplicate(true),
+		},
+		"economy": {
+			"credits": credits,
+			"deliveries_completed": deliveries_completed,
+		},
+		"crew": {
+			"morale": morale,
+			"health": crew_health,
+			"roles": crew_roles.duplicate(true),
+		},
+		"research": {
+			"unlocked": research_unlocked.duplicate(),
+			"active": research_active,
+			"progress": research_progress,
+		},
+		"scenario": {
+			"id": scenario_id,
+			"charter_complete": charter_complete,
+			"flags": scenario_flags.duplicate(true),
+			"last_report": last_report,
+		},
 		"next_id": next_id,
 		"reserve_policy": reserve_policy,
 		"reserve_floor": reserve_floor,
+		"survey_seed": survey_seed,
+		"surveyed": surveyed_list,
+		"prospect_jobs": prospect_job_list,
+		"flags": flag_list,
+		"next_flag_id": next_flag_id,
+		"auto_flag_discoveries": auto_flag_discoveries,
+		"prospect_radius_bonus": prospect_radius_bonus,
 		"graded": graded_list,
 		"buildings": building_list,
 		"power_lines": power_line_list,
@@ -1191,33 +1697,80 @@ func export_state() -> Dictionary:
 
 
 func import_state(state: Dictionary) -> bool:
-	var version := int(state.get("version", 0))
-	if version != 1 and version != 2:
-		return false
+	return bool(import_state_detailed(state)["ok"])
+
+
+func import_state_detailed(raw_state: Variant) -> Dictionary:
+	# Validate and migrate completely before mutating live simulation state.
+	var validated := SaveSchema.migrate_and_validate(raw_state, blocked)
+	if not validated["ok"]:
+		return validated
+	var state: Dictionary = validated["state"]
+	var rng_sec: Dictionary = state["rng"]
+	var time_sec: Dictionary = state["time"]
+	var res_sec: Dictionary = state["resources"]
+	var econ_sec: Dictionary = state["economy"]
+	var crew_sec: Dictionary = state["crew"]
+	var resch_sec: Dictionary = state["research"]
+	var scen_sec: Dictionary = state["scenario"]
+
+	var new_rng := RandomNumberGenerator.new()
+	new_rng.seed = str(rng_sec["seed"]).to_int()
+	new_rng.state = str(rng_sec["state"]).to_int()
+
+	colony_id = str(state["colony_id"])
+	site_seed = int(state["site_seed"])
+	rng = new_rng
 	buildings.clear()
 	power_lines.clear()
 	graded.clear()
 	deliveries.clear()
-	day = int(state.get("day", 1))
-	day_accumulator = clampf(float(state.get("day_accumulator", 0.0)), 0.0, 1.0)
-	credits = float(state.get("credits", STARTING_CREDITS))
-	supplies = float(state.get("supplies", 0.0))
-	deliveries_completed = int(state.get("deliveries_completed", 0))
-	morale = clampf(float(state.get("morale", 85.0)), 0.0, 100.0)
-	science = float(state.get("science", 0.0))
-	exports = float(state.get("exports", 0.0))
-	charter_complete = bool(state.get("charter_complete", false))
-	last_report = str(state.get("last_report", ""))
-	next_id = int(state.get("next_id", 1))
+	prospect_jobs.clear()
+	flags.clear()
+	survey_seed = int(state.get("survey_seed", SiteSurvey.DEFAULT_SURVEY_SEED))
+	subsurface = SiteSurvey.generate_subsurface_map(MAP_RADIUS, survey_seed)
+	surveyed.clear()
+	if state.has("surveyed") and state["surveyed"] is Array:
+		for raw_sc: Array in state["surveyed"]:
+			var sc := Vector2i(int(raw_sc[0]), int(raw_sc[1]))
+			if is_inside(sc):
+				surveyed[sc] = true
+	else:
+		surveyed = SiteSurvey.starter_surveyed_cells(MAP_RADIUS)
+	next_flag_id = maxi(1, int(state.get("next_flag_id", 1)))
+	auto_flag_discoveries = bool(state.get("auto_flag_discoveries", true))
+	prospect_radius_bonus = maxi(0, int(state.get("prospect_radius_bonus", 0)))
+	day = int(time_sec["day"])
+	day_accumulator = float(time_sec["day_accumulator"])
+	supplies = float(res_sec["supplies"])
+	science = float(res_sec["science"])
+	exports = float(res_sec["exports"])
+	utility_storage = (res_sec["storage"] as Dictionary).duplicate(true)
+	credits = float(econ_sec["credits"])
+	deliveries_completed = int(econ_sec["deliveries_completed"])
+	morale = float(crew_sec["morale"])
+	crew_health = float(crew_sec["health"])
+	crew_roles = (crew_sec["roles"] as Dictionary).duplicate(true)
+	research_unlocked.clear()
+	for tech: String in resch_sec["unlocked"]:
+		research_unlocked.append(tech)
+	research_active = str(resch_sec["active"])
+	research_progress = float(resch_sec["progress"])
+	scenario_id = str(scen_sec["id"])
+	charter_complete = bool(scen_sec["charter_complete"])
+	scenario_flags = (scen_sec["flags"] as Dictionary).duplicate(true)
+	last_report = str(scen_sec["last_report"])
+	next_id = int(state["next_id"])
 	var raw_policy := str(state.get("reserve_policy", UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL))
 	reserve_policy = (
 		raw_policy if raw_policy in UtilityNetwork.VALID_RESERVE_POLICIES
 		else UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	)
 	reserve_floor = clampf(float(state.get("reserve_floor", 0.25)), 0.0, 1.0)
-	for raw_cell: Array in state.get("graded", []):
+
+	for raw_cell: Array in state["graded"]:
 		graded[Vector2i(int(raw_cell[0]), int(raw_cell[1]))] = true
-	for raw_b: Dictionary in state.get("buildings", []):
+	for raw_b: Dictionary in state["buildings"]:
 		var raw_cell: Array = raw_b["cell"]
 		var cell := Vector2i(int(raw_cell[0]), int(raw_cell[1]))
 		var kind := BuildingCatalog.canonical_kind(str(raw_b["kind"]))
@@ -1246,6 +1799,10 @@ func import_state(state: Dictionary) -> bool:
 			"isolated": bool(raw_b.get("isolated", false)),
 			"status_reason": "Operational",
 			"stored": (raw_b.get("stored", {}) as Dictionary).duplicate(true) if raw_b.get("stored") is Dictionary else {},
+			"storage_layer": BuildingCatalog.storage_layer(kind),
+			"storage_capacity": BuildingCatalog.storage_capacity(kind),
+			"storage_fill": 0.0,
+			"storage_flow": 0,
 		}
 		graded[cell] = true
 		next_id = maxi(next_id, int(raw_b["id"]) + 1)
@@ -1303,6 +1860,57 @@ func import_state(state: Dictionary) -> bool:
 			}
 			_refresh_delivery_phase(entry)
 			deliveries[int(b["id"])] = entry
+	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
+	for raw_job: Dictionary in state.get("prospect_jobs", []):
+		if not (raw_job.get("cell") is Array):
+			continue
+		var raw_jcell: Array = raw_job["cell"]
+		var jcell := Vector2i(int(raw_jcell[0]), int(raw_jcell[1]))
+		if not is_inside(jcell) or surveyed.has(jcell):
+			continue
+		var lab_cell := NO_LAB_CELL
+		if raw_job.get("lab_cell") is Array:
+			var raw_lc: Array = raw_job["lab_cell"]
+			lab_cell = Vector2i(int(raw_lc[0]), int(raw_lc[1]))
+		prospect_jobs[jcell] = {
+			"cell": jcell,
+			"lab_id": int(raw_job.get("lab_id", -1)),
+			"lab_cell": lab_cell,
+			"progress": clampf(float(raw_job.get("progress", 0.0)), 0.0, 1.0),
+			"duration": maxf(0.1, float(raw_job.get("duration", PROSPECT_DURATION_DAYS))),
+			"paused": bool(raw_job.get("paused", false)),
+			"pause_reason": str(raw_job.get("pause_reason", "")),
+		}
+	# Restore persistent survey flags.
+	for raw_flag: Dictionary in state.get("flags", []):
+		if not (raw_flag.get("cell") is Array):
+			continue
+		var raw_fcell: Array = raw_flag["cell"]
+		var fcell := Vector2i(int(raw_fcell[0]), int(raw_fcell[1]))
+		if not is_inside(fcell):
+			continue
+		var fid := int(raw_flag.get("id", next_flag_id))
+		var fkind := str(raw_flag.get("kind", SiteSurvey.FLAG_NOTE))
+		if not SiteSurvey.is_valid_flag_kind(fkind):
+			fkind = SiteSurvey.FLAG_NOTE
+		var flabel := str(raw_flag.get("label", "")).strip_edges()
+		if flabel.is_empty():
+			flabel = str(SiteSurvey.flag_style(fkind)["label"])
+		flags[fid] = {
+			"id": fid,
+			"cell": fcell,
+			"kind": fkind,
+			"label": flabel,
+			"auto_placed": bool(raw_flag.get("auto_placed", false)),
+			"stowed": bool(raw_flag.get("stowed", false)),
+		}
+		next_flag_id = maxi(next_flag_id, fid + 1)
 	recalculate()
 	changed.emit()
-	return true
+	return {
+		"ok": true,
+		"error_code": "",
+		"error": "",
+		"migrated_from": int(validated["migrated_from"]),
+	}
+

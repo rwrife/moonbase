@@ -15,7 +15,9 @@ const BIT_W := 8
 
 const ORDER: Array[String] = [
 	"support_hub", "tunnel", "power_line",
-	"habitat", "solar", "reactor", "radiator", "ice", "oxygen", "lab", "mine", "landing_pad"
+	"habitat", "solar", "reactor", "radiator", "battery",
+	"ice", "water_tank", "oxygen", "oxygen_tank",
+	"lab", "mine", "landing_pad"
 ]
 
 ## Standardized connectors in local unrotated space (facing 0: front = +Z / DIR_S):
@@ -78,12 +80,29 @@ const DATA: Dictionary = {
 		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
 		"description": "Rejects up to 12 waste heat from the connected thermal loop using 1 power (2-port chainable)."
 	},
+	"battery": {
+		"name": "Battery bank", "cost": 180, "upkeep": 1,
+		"power_storage": 60.0, "power_charge_rate": 12.0, "power_discharge_rate": 12.0,
+		"color": Color(0.92, 0.74, 0.24),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
+		"description": "Stores 60 power (12/d charge & discharge). Buffers solar surplus for lunar night."
+	},
 	"ice": {
 		"name": "Ice extractor", "cost": 200, "upkeep": 2, "power_use": 3, "water": 10,
 		"color": Color(0.32, 0.76, 0.85),
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_S, DIR_E, DIR_W],
-		"description": "10 water using 3 power (1-port terminal). Requires a frosted ice tile."
+		"requires_survey": true,
+		"description": "10 water using 3 power (1-port terminal). Requires a surveyed water-ice deposit."
+	},
+	"water_tank": {
+		"name": "Water tank farm", "cost": 150, "upkeep": 1,
+		"water_storage": 50.0, "water_charge_rate": 10.0, "water_discharge_rate": 10.0,
+		"color": Color(0.24, 0.68, 0.88),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "Stores 50 water (10/d fill & draw, 2-port chainable). Sustains life support during outages."
 	},
 	"oxygen": {
 		"name": "Life support", "cost": 220, "upkeep": 2,
@@ -93,13 +112,22 @@ const DATA: Dictionary = {
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
 		"description": "12 oxygen and 4 heat using 3 power and 2 water (2-port chainable)."
 	},
+	"oxygen_tank": {
+		"name": "Oxygen reserve", "cost": 170, "upkeep": 1,
+		"oxygen_storage": 60.0, "oxygen_charge_rate": 12.0, "oxygen_discharge_rate": 12.0,
+		"color": Color(0.32, 0.82, 0.62),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "Stores 60 oxygen (12/d fill & draw, 2-port chainable). Buffers breathable air reserves."
+	},
 	"lab": {
 		"name": "Science lab", "cost": 300, "upkeep": 3, "power_use": 4,
 		"color": Color(0.68, 0.52, 0.89),
 		"service_ports": [DIR_S, DIR_N],
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
 		"requires_crew_access": true,
-		"description": "1 science/day (2-port chainable). Requires power and service-corridor crew access."
+		"prospect_radius": 5,
+		"description": "1 science/day and R=5 prospecting range (2-port chainable). Requires power and service-corridor crew access."
 	},
 	"mine": {
 		"name": "Regolith refinery", "cost": 280, "upkeep": 3, "power_use": 5,
@@ -137,6 +165,25 @@ static func is_power_only(kind: String) -> bool:
 
 static func is_line_tool(kind: String) -> bool:
 	return bool(definition(kind).get("is_line", false))
+
+
+static func storage_layer(kind: String) -> String:
+	if not has_kind(kind):
+		return ""
+	var data := definition(kind)
+	for layer in ["power", "water", "oxygen", "heat"]:
+		if float(data.get(layer + "_storage", 0.0)) > 0.0:
+			return layer
+	return ""
+
+
+static func storage_capacity(kind: String, layer: String = "") -> float:
+	if not has_kind(kind):
+		return 0.0
+	var target := layer if not layer.is_empty() else storage_layer(kind)
+	if target.is_empty():
+		return 0.0
+	return float(definition(kind).get(target + "_storage", 0.0))
 
 
 static func normalize_facing(facing: int) -> int:

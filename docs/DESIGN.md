@@ -89,8 +89,11 @@ All buildings occupy one tile and expose a standardized **Power Connector** (HV 
 | Solar array | 160 | 1 | 1 (terminal) | 12 power in sunlight, 0 at night |
 | Fission reactor | 600 | 6 | 1 (terminal) | 24 power, 12 heat; can wire remotely via power lines |
 | Thermal radiator | 180 | 1 | 2 (chainable) | Uses 1 power; rejects up to 12 excess thermal-loop heat with sun-feathering wings |
+| Battery bank (`battery`) | 180 | 1 | 1 (terminal) | Stores 60 power (12/d charge & discharge); buffers solar surplus for lunar night |
 | Ice extractor | 200 | 2 | 1 (terminal) | Uses 3 power; produces 10 water; ice-only placement |
+| Water tank farm (`water_tank`) | 150 | 1 | 2 (chainable) | Stores 50 water (10/d fill & draw); sustains life support during outages |
 | Life support | 220 | 2 | 2 (chainable) | Uses 3 power and 2 water; produces 12 oxygen and 4 heat |
+| Oxygen reserve (`oxygen_tank`) | 170 | 1 | 2 (chainable) | Stores 60 oxygen (12/d fill & draw); buffers breathable air reserves |
 | Science lab | 300 | 3 | 2 (chainable) | Uses 4 power; 1 science/day with power and service-corridor crew access |
 | Regolith refinery | 280 | 3 | 2 (chainable) | Uses 5 power; 2 export units/day at 12 credits/unit with power and crew access |
 | Landing pad | 240 | 0 | 1 (terminal) | Self-powered beacon; receives +4 t supplies every 14–26 days per operational pad |

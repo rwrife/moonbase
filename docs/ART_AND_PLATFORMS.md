@@ -28,6 +28,11 @@ Powered modules animate solar tracking, sun-feathering thermal radiator wings
 (whose feathering and coolant-loop telemetry lamp pulse rate reflect simulated heat
 load, parking in a stowed pose when offline), extraction drills, life-support pump
 strokes, antenna scanning, conveyor drives, and sequenced equipment telemetry.
+Utility storage modules (`battery`, `water_tank`, `oxygen_tank`) display
+authoritative fill levels via both a lit segment column and a non-color
+physical sliding bar/pointer, and animate directional flow lamps along their
+bus bar or manifold piping (reversing between charging and discharging and
+stopping when idle, offline, or paused).
 Warm habitat windows, local service lights, and status lamps follow the
 simulation's active state; offline mechanisms stop, and pause/speed apply to all
 operating animations.
