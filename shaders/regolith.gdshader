@@ -119,6 +119,10 @@ void fragment() {
 				amount = 0.4;
 			}
 			color = mix(color, tint * 0.5, amount * overlay_strength);
+			if (info.a < 0.5 && info.g < 0.5) {
+				float hatch = step(0.72, fract((cell.x + cell.y) * 2.5));
+				color = mix(color, color * 0.52 + vec3(0.03, 0.05, 0.08) * hatch, 0.55 * overlay_strength);
+			}
 			EMISSION = (tint * amount * 0.12 + vec3(0.15, 0.55, 0.65) * line * 0.5) * overlay_strength;
 			color = mix(color, vec3(0.3, 0.75, 0.85), line * 0.5 * overlay_strength);
 		}
