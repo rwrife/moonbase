@@ -31,6 +31,14 @@ var models: Dictionary = {}
 var power_line_models: Dictionary = {}
 var landers: Dictionary = {}
 var indicators: Dictionary = {}
+var survey_flags_root: Node3D
+var survey_flags: Dictionary = {}
+var prospect_rings_root: Node3D
+var prospect_rings: Dictionary = {}
+var prospect_ring_radii: Dictionary = {}
+var prospect_overlay_enabled := false
+var prospect_markers_root: Node3D
+var prospect_markers: Dictionary = {}
 var preview: MeshInstance3D
 var preview_links: Dictionary = {}
 var preview_root: Node3D
@@ -53,6 +61,10 @@ var port_service_open_mat: StandardMaterial3D
 var port_service_mated_mat: StandardMaterial3D
 var port_power_open_mat: StandardMaterial3D
 var port_power_mated_mat: StandardMaterial3D
+var prospect_ring_material: StandardMaterial3D
+var prospect_active_material: StandardMaterial3D
+var prospect_paused_material: StandardMaterial3D
+var prospect_bar_bg_material: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -72,6 +84,11 @@ func _ready() -> void:
 	port_service_mated_mat = _material(Color(0.22, 1.0, 0.56), true)
 	port_power_open_mat = _material(Color(0.96, 0.72, 0.18), true)
 	port_power_mated_mat = _material(Color(0.75, 1.0, 0.25), true)
+	prospect_ring_material = _material(Color(0.28, 0.88, 0.96, 0.78), true)
+	prospect_ring_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	prospect_active_material = _material(Color(0.28, 0.92, 0.98), true)
+	prospect_paused_material = _material(Color(0.96, 0.66, 0.18), true)
+	prospect_bar_bg_material = _material(Color(0.12, 0.15, 0.2), true)
 
 	var environment := WorldEnvironment.new()
 	var settings := Environment.new()
@@ -121,6 +138,16 @@ func _ready() -> void:
 	path_preview_root.name = "PathPreviewRoot"
 	path_preview_root.visible = false
 	add_child(path_preview_root)
+	survey_flags_root = Node3D.new()
+	survey_flags_root.name = "SurveyFlags"
+	add_child(survey_flags_root)
+	prospect_rings_root = Node3D.new()
+	prospect_rings_root.name = "ProspectRings"
+	prospect_rings_root.visible = prospect_overlay_enabled
+	add_child(prospect_rings_root)
+	prospect_markers_root = Node3D.new()
+	prospect_markers_root.name = "ProspectMarkers"
+	add_child(prospect_markers_root)
 	_build_selection_box()
 
 
@@ -370,6 +397,10 @@ func _rebuild_terrain_for_seed(new_seed: int) -> void:
 	for boulder in boulders:
 		boulder.queue_free()
 	boulders.clear()
+	for ring: Node3D in prospect_rings.values():
+		ring.queue_free()
+	prospect_rings.clear()
+	prospect_ring_radii.clear()
 	graded_order.clear()
 	terrain.generate(current_seed)
 	for mat in [terrain_material, skirt_material]:
@@ -431,14 +462,21 @@ func _sync_terrain(simulation: ColonySimulation) -> void:
 		for y in range(21):
 			var cell := Vector2i(x - 10, y - 10)
 			overlay_image.set_pixel(x, y, Color(
-				1.0 if simulation.has_ice(cell) else 0.0,
+				1.0 if simulation.has_surveyed_ice(cell) else 0.0,
 				1.0 if simulation.blocked.has(cell) else 0.0,
-				1.0 if simulation.graded.has(cell) else 0.0))
+				1.0 if simulation.graded.has(cell) else 0.0,
+				1.0 if simulation.is_surveyed(cell) else 0.0))
 	overlay_texture.update(overlay_image)
 
 
 func set_overlay(enabled: bool) -> void:
 	terrain_material.set_shader_parameter("overlay_strength", 1.0 if enabled else 0.0)
+
+
+func set_prospect_overlay(enabled: bool) -> void:
+	prospect_overlay_enabled = enabled
+	if prospect_rings_root != null:
+		prospect_rings_root.visible = enabled
 
 
 func synchronize(simulation: ColonySimulation) -> void:
@@ -497,6 +535,9 @@ func synchronize(simulation: ColonySimulation) -> void:
 		pl_model.position = surface_position(cell)
 		pl_model.set_connections(0, int(pl.get("power_mask", 0)))
 		pl_model.set_active(bool(pl.get("active", false)))
+	_sync_survey_flags(simulation)
+	_sync_prospect_rings(simulation)
+	_sync_prospect_markers(simulation)
 	sync_landers(simulation)
 	sync_lighting(simulation)
 
@@ -743,6 +784,144 @@ func advance_modules(delta: float, simulation: ColonySimulation = null) -> void:
 		model.advance(delta)
 	for pl_model: LunarModule in power_line_models.values():
 		pl_model.advance(delta)
+	for marker: Node3D in prospect_markers.values():
+		if not bool(marker.get_meta("paused", false)):
+			var head := marker.get_node_or_null("ScannerHead") as Node3D
+			if head != null:
+				head.rotate_y(delta * 1.8)
 	if simulation != null:
 		sync_landers(simulation)
 		sync_lighting(simulation)
+
+
+func _sync_survey_flags(simulation: ColonySimulation) -> void:
+	var active_ids := {}
+	for entry: Dictionary in simulation.active_flags():
+		var flag_id := int(entry.get("id", -1))
+		if flag_id < 0:
+			continue
+		active_ids[flag_id] = true
+		var flag: SurveyFlag = survey_flags.get(flag_id, null)
+		if flag == null:
+			flag = SurveyFlag.new()
+			survey_flags_root.add_child(flag)
+			survey_flags[flag_id] = flag
+		flag.configure(entry)
+		flag.position = surface_position(entry["cell"])
+	for flag_id: int in survey_flags.keys():
+		if not active_ids.has(flag_id):
+			survey_flags[flag_id].queue_free()
+			survey_flags.erase(flag_id)
+
+
+func _sync_prospect_rings(simulation: ColonySimulation) -> void:
+	var active_labs := {}
+	for lab_cell: Vector2i in simulation.operational_labs():
+		var radius := simulation.effective_lab_prospect_radius(lab_cell)
+		if radius <= 0:
+			continue
+		active_labs[lab_cell] = radius
+		if prospect_rings.has(lab_cell) and int(prospect_ring_radii.get(lab_cell, -1)) != radius:
+			prospect_rings[lab_cell].queue_free()
+			prospect_rings.erase(lab_cell)
+			prospect_ring_radii.erase(lab_cell)
+		if not prospect_rings.has(lab_cell):
+			var ring := _build_prospect_ring(lab_cell, radius)
+			prospect_rings_root.add_child(ring)
+			prospect_rings[lab_cell] = ring
+			prospect_ring_radii[lab_cell] = radius
+	for lab_cell: Vector2i in prospect_rings.keys():
+		if not active_labs.has(lab_cell):
+			prospect_rings[lab_cell].queue_free()
+			prospect_rings.erase(lab_cell)
+			prospect_ring_radii.erase(lab_cell)
+	prospect_rings_root.visible = prospect_overlay_enabled
+
+
+func _build_prospect_ring(center_cell: Vector2i, radius_cells: int) -> Node3D:
+	var ring := Node3D.new()
+	ring.name = "ProspectRing_%d_%d" % [center_cell.x, center_cell.y]
+	var center := cell_position(center_cell)
+	var world_r := float(radius_cells) * CELL_SIZE
+	var segments := 48
+	var seg_len := (TAU * world_r) / float(segments)
+	for i in range(segments):
+		var a0 := (float(i) / float(segments)) * TAU
+		var a1 := (float(i + 1) / float(segments)) * TAU
+		var am := (a0 + a1) * 0.5
+		var wx := center.x + cos(am) * world_r
+		var wz := center.z + sin(am) * world_r
+		var wy := terrain.height_at(wx, wz) + 0.14
+		var bar := _box(ring, Vector3(0.14, 0.06, seg_len * 0.92), Vector3(wx, wy, wz), prospect_ring_material)
+		bar.rotation.y = -am
+		bar.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return ring
+
+
+func _sync_prospect_markers(simulation: ColonySimulation) -> void:
+	for cell: Vector2i in prospect_markers.keys():
+		if not simulation.prospect_jobs.has(cell):
+			prospect_markers[cell].queue_free()
+			prospect_markers.erase(cell)
+	for cell: Vector2i in simulation.prospect_jobs:
+		var job: Dictionary = simulation.prospect_jobs[cell]
+		var marker: Node3D = prospect_markers.get(cell, null)
+		if marker == null:
+			marker = _build_prospect_marker(cell)
+			prospect_markers_root.add_child(marker)
+			prospect_markers[cell] = marker
+		marker.position = surface_position(cell)
+		var paused := bool(job.get("paused", false))
+		var progress := clampf(float(job.get("progress", 0.0)), 0.0, 1.0)
+		marker.set_meta("paused", paused)
+		marker.set_meta("progress", progress)
+		var state_mat := prospect_paused_material if paused else prospect_active_material
+		for node_name in ["Corner0", "Corner1", "Corner2", "Corner3", "BeaconTip", "ProgressFill"]:
+			var mesh_node := marker.get_node_or_null(node_name) as MeshInstance3D
+			if mesh_node != null:
+				mesh_node.material_override = state_mat
+		var head := marker.get_node_or_null("ScannerHead") as Node3D
+		if head != null:
+			var beam := head.get_node_or_null("SweepArm") as MeshInstance3D
+			if beam != null:
+				beam.material_override = state_mat
+		var fill := marker.get_node_or_null("ProgressFill") as MeshInstance3D
+		if fill != null:
+			var clamped := maxf(progress, 0.05)
+			fill.scale.x = clamped
+			fill.position.x = -0.55 * (1.0 - clamped)
+
+
+func _build_prospect_marker(cell: Vector2i) -> Node3D:
+	var marker := Node3D.new()
+	marker.name = "ProspectMarker_%d_%d" % [cell.x, cell.y]
+	var offset := 0.82
+	var corners := [
+		Vector3(-offset, 0.07, -offset),
+		Vector3(offset, 0.07, -offset),
+		Vector3(-offset, 0.07, offset),
+		Vector3(offset, 0.07, offset),
+	]
+	for i in range(corners.size()):
+		var c := _box(marker, Vector3(0.24, 0.08, 0.24), corners[i], prospect_active_material)
+		c.name = "Corner%d" % i
+		c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mast := _cylinder(marker, 0.035, 0.84, Vector3(0.0, 0.42, 0.0), neutral_material)
+	mast.name = "ProbeMast"
+	var tip := _cylinder(marker, 0.06, 0.10, Vector3(0.0, 0.90, 0.0), prospect_active_material)
+	tip.name = "BeaconTip"
+	tip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var head := Node3D.new()
+	head.name = "ScannerHead"
+	head.position = Vector3(0.0, 0.72, 0.0)
+	marker.add_child(head)
+	var arm := _box(head, Vector3(0.54, 0.05, 0.08), Vector3(0.18, 0.0, 0.0), prospect_active_material)
+	arm.name = "SweepArm"
+	arm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var bg := _box(marker, Vector3(1.14, 0.06, 0.14), Vector3(0.0, 0.09, 0.92), prospect_bar_bg_material)
+	bg.name = "ProgressBg"
+	bg.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var fill := _box(marker, Vector3(1.10, 0.08, 0.10), Vector3(0.0, 0.11, 0.92), prospect_active_material)
+	fill.name = "ProgressFill"
+	fill.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return marker

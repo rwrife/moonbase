@@ -31,7 +31,8 @@ scripts/
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
-  lunar_site.gd                 # Visual world: terrain meshes, rocks, boulders, modules, landers, lighting
+  lunar_site.gd                 # Visual world: terrain meshes, rocks, boulders, modules, landers, survey flags, prospecting visuals, lighting
+  survey_flag.gd                # Vacuum-rigid 3D tripod crossbar pennant for persistent survey markers
   lunar_module.gd               # Spacecraft-style procedural hardware and shared build/damage/repair/active states
   supply_lander.gd              # Original SELENE supply lander driven by authoritative delivery state
   lunar_terrain.gd              # CPU heightfield, craters, grading and GPU textures
@@ -105,6 +106,14 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Subsurface survey, prospecting visuals and 3D survey flags
+
+`SiteSurvey` and `ColonySimulation` own the seeded subsurface resource map, geological fog-of-war, Science Lab `R = 5` prospecting jobs, and persistent survey flags (`#33`). `LunarSite` renders this state without owning any rules:
+
+- **Geological fog-of-war (`regolith.gdshader`):** `overlay_image` encodes `has_surveyed_ice` in `R` and `is_surveyed` in `A`, keeping unsurveyed deposits hidden and subtly cross-hatching unexplored regolith when the build/survey overlay is enabled.
+- **Persistent 3D survey flags (`scripts/survey_flag.gd`):** Vacuum-rigid tripod crossbar pennants color- and icon-coded from `SiteSurvey.FLAG_STYLES` (`ICE`, `TiO2`, `He3`, `LMK`, `NOTE`), synchronized by `flag_id` and automatically removed when deleted or auto-stowed on construction.
+- **Lab prospecting range rings and scan markers:** Each operational Science Lab renders a terrain-conforming coverage ring (toggled via `LunarSite.set_prospect_overlay`) and active `prospect_jobs` render ground scan markers whose scanner head rotates via `advance_modules(delta)` only while unpaused.
 
 ## Construction and camera
 

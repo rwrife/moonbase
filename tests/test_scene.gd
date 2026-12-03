@@ -43,6 +43,7 @@ func run() -> void:
 	check_storage_structures_visuals(game)
 	check_structure_states(game)
 	check_thermal_radiator_array(game)
+	await check_prospecting_and_survey_flag_visuals(game)
 	await check_landing_pad_and_supply_ships(game)
 	await check_save_load_and_recovery_ui(game)
 	await check_capcom_hud_and_overhead_map(game)
@@ -922,4 +923,115 @@ func check_save_load_and_recovery_ui(game: ColonyGame) -> void:
 	game.configure_save_store(ColonySaveStore.new(SaveStorageBackend.MemoryBackend.new()))
 	game.restart()
 	await process_frame
+
+
+func check_prospecting_and_survey_flag_visuals(game: ColonyGame) -> void:
+	game.restart()
+	await process_frame
+	var site := game.site
+	var sim := game.simulation
+
+	# 1. Geological fog-of-war in terrain overlay_image.
+	var starter_px := site.overlay_image.get_pixel(10, 10)
+	check(starter_px.a > 0.5, "Starter surveyed origin must be marked surveyed in overlay alpha")
+	var far_cell := Vector2i(6, 0)
+	var far_px := site.overlay_image.get_pixel(far_cell.x + 10, far_cell.y + 10)
+	check(far_px.a < 0.5, "Unsurveyed cell outside starter zone must be marked unsurveyed in overlay alpha")
+	var unsurveyed_ice := Vector2i(-5, 0)
+	check(sim.has_ice(unsurveyed_ice) and not sim.is_surveyed(unsurveyed_ice),
+		"Test fixture expects (-5, 0) to be unsurveyed ice")
+	var ice_fog_px := site.overlay_image.get_pixel(unsurveyed_ice.x + 10, unsurveyed_ice.y + 10)
+	check(ice_fog_px.r < 0.5 and ice_fog_px.a < 0.5,
+		"Unsurveyed ice must stay hidden under geological fog-of-war in overlay texture")
+
+	# 2. Persistent 3D SurveyFlag creation, styling, footprint bounds, auto-stow, and removal.
+	var flag_cell := Vector2i(2, 2)
+	var flag_id := sim.place_flag(flag_cell, SiteSurvey.FLAG_ICE, "Ice Pocket A")
+	check(flag_id > 0 and site.survey_flags.has(flag_id),
+		"Planting a survey flag must spawn a 3D SurveyFlag visual")
+	var flag_node: SurveyFlag = site.survey_flags[flag_id]
+	check(flag_node.icon_front.text == "ICE" and flag_node.icon_back.text == "ICE",
+		"SurveyFlag must display dual-sided icon code matching SiteSurvey.FLAG_STYLES")
+	var expected_pos := site.surface_position(flag_cell)
+	check(flag_node.position.distance_to(expected_pos) < 0.01,
+		"SurveyFlag must sit on the tile's terrain surface position")
+	var max_extent := 0.0
+	for child in flag_node.get_children():
+		if child is MeshInstance3D:
+			var mi := child as MeshInstance3D
+			var aabb := mi.transform * mi.mesh.get_aabb()
+			max_extent = maxf(max_extent, maxf(absf(aabb.position.x), absf(aabb.end.x)))
+			max_extent = maxf(max_extent, maxf(absf(aabb.position.z), absf(aabb.end.z)))
+	check(max_extent <= LunarSite.CELL_SIZE * 0.5,
+		"SurveyFlag 3D geometry must stay within single-cell footprint (got %.3f)" % max_extent)
+
+	# Building on a flagged tile must succeed and auto-stow the 3D flag visual.
+	check(sim.place("tunnel", flag_cell), "Building on a flagged tile must not be blocked by the flag")
+	await process_frame
+	check(not site.survey_flags.has(flag_id),
+		"Auto-stowing a flag on build must remove its 3D SurveyFlag visual")
+
+	# Explicit flag removal must remove the 3D visual.
+	var he3_flag_id := sim.place_flag(Vector2i(2, -2), SiteSurvey.FLAG_HELIUM3, "He3 Trace")
+	check(site.survey_flags.has(he3_flag_id) and site.survey_flags[he3_flag_id].icon_front.text == "He3",
+		"Helium-3 flag must render with He3 icon code")
+	check(sim.remove_flag(he3_flag_id), "Removing survey flag must succeed")
+	await process_frame
+	check(not site.survey_flags.has(he3_flag_id), "Removing survey flag must free its 3D visual")
+
+	# 3. Operational Science Lab prospecting range rings.
+	check(site.prospect_rings.is_empty(), "Starter colony without Science Lab must have no prospect rings")
+	check(sim.place("reactor", Vector2i(0, -1)), "Placing reactor at (0, -1) to power Science Lab")
+	var lab_cell := Vector2i(1, 0)
+	check(sim.place("lab", lab_cell), "Placing connected Science Lab at (1, 0) must succeed")
+	await process_frame
+	check(site.prospect_rings.has(lab_cell),
+		"Operational Science Lab must create a 3D prospecting range ring")
+	check(not site.prospect_rings_root.visible,
+		"Prospect range rings must default hidden until overlay is enabled")
+	site.set_prospect_overlay(true)
+	check(site.prospect_rings_root.visible, "set_prospect_overlay(true) must show lab range rings")
+	site.set_prospect_overlay(false)
+	check(not site.prospect_rings_root.visible, "set_prospect_overlay(false) must hide lab range rings")
+
+	# 4. Active prospecting scan marker, scanner rotation, pause freeze, and completion reveal.
+	var scan_cell := Vector2i(6, 0)
+	check(not sim.is_surveyed(scan_cell), "Target scan cell (6, 0) must begin unsurveyed")
+	check(sim.start_prospect(scan_cell), "Queueing prospecting scan within lab range must succeed")
+	await process_frame
+	check(site.prospect_markers.has(scan_cell),
+		"Queued prospecting scan must spawn a 3D scan marker")
+	var marker: Node3D = site.prospect_markers[scan_cell]
+	var head := marker.get_node("ScannerHead") as Node3D
+	var yaw_before := head.rotation.y
+	site.advance_modules(0.5, sim)
+	check(not is_equal_approx(head.rotation.y, yaw_before),
+		"Active prospecting scan marker must animate ScannerHead during advance_modules")
+
+	# Isolating the lab pauses the job and freezes the scanner head.
+	check(sim.set_building_isolated(lab_cell, true), "Isolating Science Lab must succeed")
+	await process_frame
+	check(not site.prospect_rings.has(lab_cell),
+		"Isolating Science Lab must remove its active prospecting range ring")
+	check(bool(marker.get_meta("paused", false)),
+		"Prospecting marker must reflect paused state when lab loses coverage")
+	var paused_yaw := head.rotation.y
+	site.advance_modules(0.5, sim)
+	check(is_equal_approx(head.rotation.y, paused_yaw),
+		"Paused prospecting marker must freeze ScannerHead rotation")
+
+	# Re-enabling lab and completing scan clears marker and reveals tile in overlay_image.
+	check(sim.set_building_isolated(lab_cell, false), "Reconnecting Science Lab must succeed")
+	sim.advance(2.1)
+	await process_frame
+	check(sim.is_surveyed(scan_cell), "Completing scan must mark target cell surveyed")
+	check(not site.prospect_markers.has(scan_cell),
+		"Completing prospecting scan must remove its 3D scan marker")
+	var revealed_px := site.overlay_image.get_pixel(scan_cell.x + 10, scan_cell.y + 10)
+	check(revealed_px.a > 0.5,
+		"Completing prospecting scan must clear geological fog-of-war in overlay_image")
+
+	game.restart()
+	await process_frame
+
 
