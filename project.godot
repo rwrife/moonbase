@@ -58,6 +58,14 @@ rotate_cw={
 "deadzone": 0.2,
 "events": [Object(InputEventKey,"physical_keycode":82)]
 }
+prospect_tool={
+"deadzone": 0.2,
+"events": [Object(InputEventKey,"physical_keycode":80)]
+}
+flag_tool={
+"deadzone": 0.2,
+"events": [Object(InputEventKey,"physical_keycode":70)]
+}
 
 [rendering]
 renderer/rendering_method="gl_compatibility"

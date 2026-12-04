@@ -250,12 +250,12 @@ class _RadarCanvas extends Control:
 		var world_span := grid_n * LunarSite.CELL_SIZE
 		var px_per_unit := inner / world_span
 
-		# Frosted ice strip + graded pads
+		# Surveyed ice deposits + graded pads (honoring geological fog-of-war)
 		for x in range(-r, r + 1):
 			for y in range(-r, r + 1):
 				var cell := Vector2i(x, y)
 				var cr := _cell_rect(cell)
-				if simulation.has_ice(cell):
+				if simulation.has_surveyed_ice(cell):
 					var ice_alpha := 0.36 if lens == "life" else 0.19
 					draw_rect(cr, Color(0.22, 0.72, 0.92, ice_alpha), true)
 				elif simulation.graded.has(cell):
@@ -331,6 +331,21 @@ class _RadarCanvas extends Control:
 				if phase in ["approaching", "descending", "delivering"]:
 					var ring_r := cr.size.x * (0.65 + pulse * 0.6)
 					draw_arc(cr.get_center(), ring_r, 0.0, TAU, 20, CapcomTheme.UTIL_POWER, 1.6)
+
+		# Active 3D survey flags (color-coded diamond pins)
+		for entry: Dictionary in simulation.active_flags():
+			var fcell: Vector2i = entry["cell"]
+			var fcenter := _cell_rect(fcell).get_center()
+			var fstyle := SiteSurvey.flag_style(str(entry.get("kind", SiteSurvey.FLAG_NOTE)))
+			var fcol: Color = fstyle.get("color", CapcomTheme.ACCENT_CYAN)
+			var d := 3.2
+			var diamond := PackedVector2Array([
+				fcenter + Vector2(0.0, -d),
+				fcenter + Vector2(d, 0.0),
+				fcenter + Vector2(0.0, d),
+				fcenter + Vector2(-d, 0.0),
+			])
+			draw_colored_polygon(diamond, fcol)
 
 		# Selected cell highlight
 		if simulation.is_inside(selected_cell):

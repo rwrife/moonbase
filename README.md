@@ -65,7 +65,9 @@ site, or cancel the active tool to inspect a module's local utility network.
 | Q / E | Orbit camera |
 | Mouse wheel | Zoom |
 | M | Collapse / expand Orbital Radar |
-| Left click | Build, bulldoze, demolish, or inspect |
+| P | Toggle Prospect tool (scan tiles within Science Lab range) |
+| F | Toggle Survey Flag tool (drop persistent 3D flags) |
+| Left click | Build, bulldoze, demolish, prospect, flag, or inspect |
 | Right click / Esc | Cancel construction tool / close details |
 | Space | Pause / resume |
 | 1 / 2 / 3 | Set 1x / 2x / 4x speed |

@@ -13,6 +13,7 @@ var paused := false
 var speed := 1
 var accumulator := 0.0
 var tool := ""
+var flag_kind := SiteSurvey.FLAG_NOTE
 var manual_facing := -1
 var last_preview_facing := 0
 var dragging_line := false
@@ -52,6 +53,12 @@ func _ready() -> void:
 	hud.focus_cell_requested.connect(focus_cell)
 	hud.world_pan_requested.connect(pan_camera_to_world)
 	hud.demolish_cell_requested.connect(_demolish_specific_cell)
+	hud.flag_kind_selected.connect(set_flag_kind)
+	hud.auto_flag_toggled.connect(set_auto_flag)
+	hud.prospect_cell_requested.connect(func(cell: Vector2i): simulation.start_prospect(cell))
+	hud.cancel_prospect_requested.connect(func(cell: Vector2i): simulation.cancel_prospect(cell))
+	hud.place_flag_requested.connect(func(cell: Vector2i): simulation.place_flag(cell, flag_kind))
+	hud.remove_flag_requested.connect(func(flag_id: int): simulation.remove_flag(flag_id))
 	simulation.changed.connect(refresh)
 	simulation.notification.connect(func(message: String):
 		hud.show_notification(message, simulation, paused)
@@ -347,6 +354,10 @@ func tool_error(cell: Vector2i) -> String:
 			return "" if (simulation.buildings.has(cell) or simulation.power_lines.has(cell)) else "Select an occupied tile to demolish."
 		"bulldoze":
 			return simulation.bulldoze_error(cell)
+		"prospect":
+			return simulation.prospect_error(cell)
+		"flag":
+			return simulation.place_flag_error(cell, flag_kind)
 	return simulation.placement_error(tool, cell)
 
 
@@ -377,6 +388,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		set_speed(4)
 	elif event.is_action_pressed("rotate_cw"):
 		rotate_preview()
+	elif event.is_action_pressed("prospect_tool"):
+		select_tool("" if tool == "prospect" else "prospect")
+	elif event.is_action_pressed("flag_tool"):
+		select_tool("" if tool == "flag" else "flag")
 	elif event is InputEventKey and event.pressed and not event.echo and event.physical_keycode == KEY_M:
 		hud.toggle_overhead_map()
 	elif event.is_action_pressed("ui_cancel"):
@@ -443,11 +458,16 @@ func activate_cell(cell: Vector2i) -> void:
 			clear_selection()
 	elif tool == "bulldoze":
 		simulation.bulldoze(cell)
+	elif tool == "prospect":
+		simulation.start_prospect(cell)
+	elif tool == "flag":
+		simulation.place_flag(cell, flag_kind)
 	elif not tool.is_empty():
 		simulation.place(tool, cell, manual_facing)
 	else:
 		selected = cell
 		site.set_selection(selected, _has_selectable_structure(selected))
+		_update_prospect_overlay()
 		hud.inspect(simulation, selected)
 		hud.overhead_map.update_map(simulation, selected, paused)
 
@@ -464,6 +484,7 @@ func focus_cell(cell: Vector2i) -> void:
 	camera_rig.focus_world(Vector2(pos.x, pos.z))
 	selected = cell
 	site.set_selection(selected, _has_selectable_structure(selected))
+	_update_prospect_overlay()
 	hud.inspect(simulation, selected)
 	hud.overhead_map.update_map(simulation, selected, paused)
 	_sync_camera_radar()
@@ -477,8 +498,36 @@ func pan_camera_to_world(world_xz: Vector2) -> void:
 func clear_selection() -> void:
 	selected = Vector2i(999, 999)
 	site.set_selection(selected, false)
+	_update_prospect_overlay()
 	hud.inspect(simulation, selected)
 	hud.overhead_map.update_map(simulation, selected, paused)
+
+
+func set_flag_kind(kind: String) -> void:
+	if not SiteSurvey.is_valid_flag_kind(kind):
+		return
+	flag_kind = kind
+	hud.set_flag_kind(kind)
+
+
+func set_auto_flag(enabled: bool) -> void:
+	if simulation.auto_flag_discoveries == enabled:
+		hud.set_auto_flag_state(enabled)
+		return
+	simulation.auto_flag_discoveries = enabled
+	hud.set_auto_flag_state(enabled)
+	simulation.report("Auto-flag discoveries %s." % ("enabled" if enabled else "disabled"))
+
+
+func _is_lab_selected() -> bool:
+	return simulation.buildings.has(selected) and str(simulation.buildings[selected].get("kind", "")) == "lab"
+
+
+func _update_prospect_overlay() -> void:
+	if site == null:
+		return
+	var show_rings := tool == "prospect" or tool == "flag" or tool == "lab" or _is_lab_selected()
+	site.set_prospect_overlay(show_rings)
 
 
 func select_tool(kind: String) -> void:
@@ -489,6 +538,7 @@ func select_tool(kind: String) -> void:
 	hud.set_facing_mode(manual_facing)
 	site.hide_previews()
 	site.set_overlay(not tool.is_empty())
+	_update_prospect_overlay()
 
 
 func toggle_pause() -> void:
@@ -543,5 +593,6 @@ func camera_command(command: String) -> void:
 func refresh() -> void:
 	site.synchronize(simulation)
 	site.set_selection(selected, _has_selectable_structure(selected))
+	_update_prospect_overlay()
 	hud.update_state(simulation, paused, speed, selected)
 	_sync_camera_radar()
