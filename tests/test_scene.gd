@@ -44,6 +44,7 @@ func run() -> void:
 	check_structure_states(game)
 	check_thermal_radiator_array(game)
 	await check_prospecting_and_survey_flag_visuals(game)
+	await check_prospecting_and_survey_flag_ux(game)
 	await check_landing_pad_and_supply_ships(game)
 	await check_save_load_and_recovery_ui(game)
 	await check_capcom_hud_and_overhead_map(game)
@@ -52,10 +53,10 @@ func run() -> void:
 	for entry in [
 		["pan_left", KEY_LEFT], ["pan_right", KEY_RIGHT],
 		["pan_up", KEY_UP], ["pan_down", KEY_DOWN],
-		["rotate_cw", KEY_R]
+		["rotate_cw", KEY_R], ["prospect_tool", KEY_P], ["flag_tool", KEY_F]
 	]:
 		var events := InputMap.action_get_events(entry[0])
-		var idx := 0 if entry[0] == "rotate_cw" else 1
+		var idx := 0 if entry[0] in ["rotate_cw", "prospect_tool", "flag_tool"] else 1
 		check(events[idx].physical_keycode == entry[1], "Key mapping must match " + entry[0])
 	var button: Button = game.hud.tool_buttons["reactor"]
 	await click(button.get_global_rect().get_center())
@@ -1030,6 +1031,120 @@ func check_prospecting_and_survey_flag_visuals(game: ColonyGame) -> void:
 	var revealed_px := site.overlay_image.get_pixel(scan_cell.x + 10, scan_cell.y + 10)
 	check(revealed_px.a > 0.5,
 		"Completing prospecting scan must clear geological fog-of-war in overlay_image")
+
+	game.restart()
+	await process_frame
+
+
+func check_prospecting_and_survey_flag_ux(game: ColonyGame) -> void:
+	game.restart()
+	await process_frame
+	var sim := game.simulation
+	var hud := game.hud
+	var site := game.site
+
+	# 1. Geological fog-of-war in DetailsPanel: unsurveyed ice must not leak deposit info.
+	var unsurveyed_ice := Vector2i(-5, 0)
+	check(sim.has_ice(unsurveyed_ice) and not sim.is_surveyed(unsurveyed_ice),
+		"UX test expects (-5, 0) to be unsurveyed ice")
+	game.select_tool("")
+	game.activate_cell(unsurveyed_ice)
+	check("UNSURVEYED" in hud.inspector.text and "Water Ice:" not in hud.inspector.text,
+		"Tile Details must hide subsurface deposits under fog-of-war for unsurveyed tiles")
+	check(not hud.details_prospect_button.visible,
+		"Prospect button in Tile Details must be hidden when tile is out of Science Lab range")
+
+	# 2. Prospect tool rejects out-of-range scans cleanly via HUD feedback.
+	hud.tool_buttons["prospect"].pressed.emit()
+	check(game.tool == "prospect" and "PROSPECT" in hud.tool_label.text,
+		"BuildDeck Prospect button must activate prospect mode")
+	check(hud.build_deck.survey_row.visible and site.prospect_overlay_enabled,
+		"Prospect mode must reveal survey bar and enable lab coverage overlay")
+	check(not game.tool_error(unsurveyed_ice).is_empty(),
+		"tool_error must reject prospecting outside Science Lab range")
+	game.activate_cell(unsurveyed_ice)
+	check(sim.prospect_jobs.is_empty() and "Science Lab" in hud.event_log.text,
+		"Out-of-range prospect click must not queue a job and must report rejection to HUD")
+
+	# 3. Building & selecting an operational Science Lab shows its coverage ring & radius readout.
+	game.select_tool("")
+	check(sim.place("reactor", Vector2i(0, -1)), "Placing reactor to power lab for UX test")
+	var lab_cell := Vector2i(1, 0)
+	check(sim.place("lab", lab_cell), "Placing operational Science Lab at (1, 0)")
+	await process_frame
+	game.activate_cell(lab_cell)
+	check(site.prospect_overlay_enabled and site.prospect_rings_root.visible,
+		"Selecting a Science Lab must display its prospecting range ring")
+	check("Prospecting radius: R=5" in hud.inspector.text,
+		"Science Lab inspector must display its active prospecting radius")
+	game.clear_selection()
+	check(not site.prospect_overlay_enabled and not site.prospect_rings_root.visible,
+		"Clearing Science Lab selection must hide prospecting range ring")
+
+	# 4. In-range unsurveyed tile: Prospect button in Tile Details queues scan, then completion reveals geology.
+	var target_cell := Vector2i(6, 0)
+	check(not sim.is_surveyed(target_cell) and sim.is_cell_in_lab_range(target_cell),
+		"Target cell (6, 0) must be unsurveyed and within lab range")
+	game.activate_cell(target_cell)
+	check(hud.details_prospect_button.visible and "Prospect" in hud.details_prospect_button.text,
+		"In-range unsurveyed tile must expose Prospect Tile button in DetailsPanel")
+	hud.details_prospect_button.pressed.emit()
+	await process_frame
+	check(sim.prospect_jobs.has(target_cell),
+		"Clicking Prospect Tile in DetailsPanel must queue a prospecting job")
+	check("Prospect scan:" in hud.inspector.text and "Cancel" in hud.details_prospect_button.text,
+		"Active scan must show scan progress and switch DetailsPanel button to Cancel")
+	sim.advance(2.1)
+	await process_frame
+	check(sim.is_surveyed(target_cell), "Completing queued scan must mark tile surveyed")
+	check("Subsurface (Surveyed):" in hud.inspector.text and "Ilmenite / O2:" in hud.inspector.text
+		and "Helium-3:" in hud.inspector.text,
+		"Surveyed Tile Details must display revealed subsurface deposits")
+
+	# 5. Auto-Flag toggle syncs between SurveyFlagsPanel, BuildDeck, and simulation.
+	hud.survey_flags_panel.auto_flag_button.button_pressed = false
+	check(not sim.auto_flag_discoveries and "OFF" in hud.build_deck.auto_flag_button.text,
+		"Toggling Auto-Flag off in SurveyFlagsPanel must update simulation and BuildDeck")
+	hud.build_deck.auto_flag_button.button_pressed = true
+	check(sim.auto_flag_discoveries and "ON" in hud.survey_flags_panel.auto_flag_button.text,
+		"Toggling Auto-Flag on in BuildDeck must update simulation and SurveyFlagsPanel")
+
+	# 6. Flag tool [F] + Flag type selection + Survey Flags Directory click-to-pan and removal.
+	hud.tool_buttons["flag"].pressed.emit()
+	check(game.tool == "flag" and "SURVEY FLAG" in hud.tool_label.text,
+		"BuildDeck Flag button must activate flag placement mode")
+	hud.build_deck.flag_kind_buttons[SiteSurvey.FLAG_HELIUM3].pressed.emit()
+	check(game.flag_kind == SiteSurvey.FLAG_HELIUM3 and "HELIUM-3" in hud.tool_label.text,
+		"Selecting He3 flag type must update active flag_kind and mode label")
+	var flag_cell := Vector2i(4, -3)
+	game.activate_cell(flag_cell)
+	await process_frame
+	var placed := sim.flag_at(flag_cell)
+	check(not placed.is_empty() and str(placed["kind"]) == SiteSurvey.FLAG_HELIUM3,
+		"Clicking tile in Flag mode must plant a flag of the selected kind")
+	var fid := int(placed["id"])
+	check(hud.survey_flags_panel.flag_buttons.has(fid)
+		and "(4, -3)" in hud.survey_flags_panel.flag_buttons[fid].text,
+		"Survey Flags Directory must list planted flag with coordinates")
+
+	# Pan away, then click the directory entry to pan camera back and inspect the flagged tile.
+	game.select_tool("")
+	game.camera_rig.reset_view()
+	hud.survey_flags_panel.flag_buttons[fid].pressed.emit()
+	await process_frame
+	var expected_world := LunarSite.cell_position(flag_cell)
+	check(absf(game.camera_rig.position.x - expected_world.x) < 0.05
+		and absf(game.camera_rig.position.z - expected_world.z) < 0.05,
+		"Clicking a flag in Survey Flags Directory must pan camera to the flag tile")
+	check(game.selected == flag_cell and "Survey Flag #%d" % fid in hud.inspector.text,
+		"Clicking a flag in Survey Flags Directory must select and inspect that tile")
+
+	# Remove flag via directory X button.
+	hud.survey_flags_panel.remove_buttons[fid].pressed.emit()
+	await process_frame
+	check(sim.flag_at(flag_cell).is_empty() and not hud.survey_flags_panel.flag_buttons.has(fid)
+		and not site.survey_flags.has(fid),
+		"Removing a flag from Survey Flags Directory must remove it from sim, HUD, and 3D world")
 
 	game.restart()
 	await process_frame

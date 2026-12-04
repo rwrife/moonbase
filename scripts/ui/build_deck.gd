@@ -7,6 +7,8 @@ extends PanelContainer
 signal tool_selected(kind: String)
 signal tool_hovered(kind: String)
 signal rotate_requested
+signal flag_kind_selected(kind: String)
+signal auto_flag_toggled(enabled: bool)
 
 const CATEGORIES: Array[Array] = [
 	["all", "ALL"],
@@ -75,11 +77,16 @@ const IO_BADGES: Dictionary = {
 
 var tool_buttons: Dictionary = {}
 var category_buttons: Dictionary = {}
+var flag_kind_buttons: Dictionary = {}
+var survey_row: HBoxContainer
+var survey_hint_label: Label
+var auto_flag_button: Button
 var mode_label: Label
 var facing_label: Label
 var rotate_button: Button
 var active_category := "all"
 var active_mode := ""
+var active_flag_kind := SiteSurvey.FLAG_NOTE
 var cards_row: HBoxContainer
 
 
@@ -140,6 +147,28 @@ func _ready() -> void:
 	inspect_btn.pressed.connect(func(): tool_selected.emit(""))
 	top_row.add_child(inspect_btn)
 
+	var prospect_btn := Button.new()
+	prospect_btn.text = "Prospect [P]"
+	prospect_btn.tooltip_text = "Scan an unsurveyed tile within an operational Science Lab's R=5 range [P]"
+	prospect_btn.toggle_mode = true
+	prospect_btn.focus_mode = Control.FOCUS_NONE
+	prospect_btn.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(prospect_btn, Color(0.68, 0.48, 0.94))
+	prospect_btn.pressed.connect(func(): tool_selected.emit("" if active_mode == "prospect" else "prospect"))
+	tool_buttons["prospect"] = prospect_btn
+	top_row.add_child(prospect_btn)
+
+	var flag_btn := Button.new()
+	flag_btn.text = "Flag [F]"
+	flag_btn.tooltip_text = "Plant a persistent 3D survey flag on any open tile [F]"
+	flag_btn.toggle_mode = true
+	flag_btn.focus_mode = Control.FOCUS_NONE
+	flag_btn.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(flag_btn, Color(0.32, 0.78, 0.92))
+	flag_btn.pressed.connect(func(): tool_selected.emit("" if active_mode == "flag" else "flag"))
+	tool_buttons["flag"] = flag_btn
+	top_row.add_child(flag_btn)
+
 	var bulldoze := Button.new()
 	bulldoze.text = "Bulldoze (%d cr)" % int(ColonySimulation.BULLDOZE_COST)
 	bulldoze.tooltip_text = "Clear rocks and level regolith into a construction pad."
@@ -161,6 +190,51 @@ func _ready() -> void:
 	demolish.pressed.connect(func(): tool_selected.emit("demolish"))
 	tool_buttons["demolish"] = demolish
 	top_row.add_child(demolish)
+
+	# Contextual Survey Bar (visible only in Prospect or Flag tool mode)
+	survey_row = HBoxContainer.new()
+	survey_row.add_theme_constant_override("separation", 5)
+	survey_row.visible = false
+	root_box.add_child(survey_row)
+
+	survey_hint_label = Label.new()
+	survey_hint_label.text = "FLAG TYPE:"
+	survey_hint_label.add_theme_font_size_override("font_size", 11)
+	survey_hint_label.add_theme_color_override("font_color", CapcomTheme.ACCENT_CYAN)
+	survey_row.add_child(survey_hint_label)
+
+	for kind_id: String in SiteSurvey.VALID_FLAG_KINDS:
+		var style := SiteSurvey.flag_style(kind_id)
+		var fbtn := Button.new()
+		fbtn.text = str(style["icon"])
+		fbtn.tooltip_text = "Flag type: %s" % str(style["label"])
+		fbtn.toggle_mode = true
+		fbtn.focus_mode = Control.FOCUS_NONE
+		fbtn.add_theme_font_size_override("font_size", 11)
+		CapcomTheme.style_pill_button(fbtn, style["color"])
+		var captured_kind := kind_id
+		fbtn.pressed.connect(func():
+			set_flag_kind(captured_kind)
+			flag_kind_selected.emit(captured_kind)
+		)
+		flag_kind_buttons[kind_id] = fbtn
+		survey_row.add_child(fbtn)
+	flag_kind_buttons[active_flag_kind].set_pressed_no_signal(true)
+
+	var spacer := Control.new()
+	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	survey_row.add_child(spacer)
+
+	auto_flag_button = Button.new()
+	auto_flag_button.text = "Auto-Flag Discoveries: ON"
+	auto_flag_button.tooltip_text = "Automatically plant a 3D survey flag when prospecting finds a deposit or landmark"
+	auto_flag_button.toggle_mode = true
+	auto_flag_button.button_pressed = true
+	auto_flag_button.focus_mode = Control.FOCUS_NONE
+	auto_flag_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(auto_flag_button, CapcomTheme.STATUS_OK)
+	auto_flag_button.toggled.connect(func(pressed: bool): auto_flag_toggled.emit(pressed))
+	survey_row.add_child(auto_flag_button)
 
 	# Visual building card deck
 	cards_row = HBoxContainer.new()
@@ -206,15 +280,41 @@ func set_category(cat_id: String) -> void:
 
 func set_mode(kind: String) -> void:
 	active_mode = kind
+	var flag_label := str(SiteSurvey.flag_style(active_flag_kind)["label"]).to_upper()
 	mode_label.text = "MODE: " + (
 		"INSPECT" if kind.is_empty() else
 		"DEMOLISH" if kind == "demolish" else
 		"BULLDOZE" if kind == "bulldoze" else
+		"PROSPECT" if kind == "prospect" else
+		("SURVEY FLAG (%s)" % flag_label) if kind == "flag" else
 		str(BuildingCatalog.definition(kind)["name"]).to_upper()
 	)
+	if survey_row != null:
+		survey_row.visible = (kind == "prospect" or kind == "flag")
+		var is_flag := (kind == "flag")
+		survey_hint_label.text = "FLAG TYPE:" if is_flag else "PROSPECT: Click unsurveyed tiles inside a Science Lab ring"
+		for fkey: String in flag_kind_buttons:
+			flag_kind_buttons[fkey].visible = is_flag
 	for key: String in tool_buttons:
 		tool_buttons[key].set_pressed_no_signal(key == kind)
 		tool_buttons[key].queue_redraw()
+
+
+func set_flag_kind(kind: String) -> void:
+	if not SiteSurvey.is_valid_flag_kind(kind):
+		return
+	active_flag_kind = kind
+	for key: String in flag_kind_buttons:
+		flag_kind_buttons[key].set_pressed_no_signal(key == kind)
+	if active_mode == "flag":
+		set_mode("flag")
+
+
+func set_auto_flag_state(enabled: bool) -> void:
+	if auto_flag_button == null:
+		return
+	auto_flag_button.set_pressed_no_signal(enabled)
+	auto_flag_button.text = "Auto-Flag Discoveries: ON" if enabled else "Auto-Flag Discoveries: OFF"
 
 
 func set_facing_mode(manual_facing: int) -> void:
@@ -227,6 +327,7 @@ func set_facing_mode(manual_facing: int) -> void:
 
 
 func update_state(simulation: ColonySimulation) -> void:
+	set_auto_flag_state(simulation.auto_flag_discoveries)
 	var needed := _compute_needed(simulation)
 	for kind: String in tool_buttons:
 		if kind == "bulldoze":

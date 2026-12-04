@@ -18,6 +18,12 @@ signal restore_backup_requested
 signal focus_cell_requested(cell: Vector2i)
 signal world_pan_requested(world_xz: Vector2)
 signal demolish_cell_requested(cell: Vector2i)
+signal flag_kind_selected(kind: String)
+signal auto_flag_toggled(enabled: bool)
+signal prospect_cell_requested(cell: Vector2i)
+signal cancel_prospect_requested(cell: Vector2i)
+signal place_flag_requested(cell: Vector2i)
+signal remove_flag_requested(flag_id: int)
 
 var stats: Label
 var utilities: Label
@@ -33,6 +39,8 @@ var details_title: Label
 var close_details_button: Button
 var details_center_button: Button
 var details_demolish_button: Button
+var details_prospect_button: Button
+var details_flag_button: Button
 var inspector: Label
 var tool_label: Label
 var facing_label: Label
@@ -49,6 +57,7 @@ var led_gauges: Dictionary = {}
 var horizon_bar: HorizonBar
 var overhead_map: OverheadMap
 var comms_banner: CommsBanner
+var survey_flags_panel: SurveyFlagsPanel
 var build_deck: BuildDeck
 var cursor_hint: PanelContainer
 var cursor_hint_label: Label
@@ -69,6 +78,7 @@ func _ready() -> void:
 	_build_save_bar(root)
 	_build_left_column(root)
 	_build_comms_banner(root)
+	_build_survey_flags_panel(root)
 	_build_overhead_map(root)
 	_build_deck(root)
 	_build_cursor_hint(root)
@@ -280,6 +290,33 @@ func _build_left_column(root: Control) -> void:
 	CapcomTheme.style_button(details_demolish_button, CapcomTheme.STATUS_CRIT, 8, 4, 5)
 	details_box.add_child(details_demolish_button)
 
+	details_prospect_button = _button("Prospect Tile [P]", func():
+		if current_selected == Vector2i(999, 999) or last_simulation == null:
+			return
+		if last_simulation.prospect_jobs.has(current_selected):
+			cancel_prospect_requested.emit(current_selected)
+		else:
+			prospect_cell_requested.emit(current_selected)
+	)
+	details_prospect_button.visible = false
+	details_prospect_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(details_prospect_button, Color(0.68, 0.48, 0.94), 8, 4, 5)
+	details_box.add_child(details_prospect_button)
+
+	details_flag_button = _button("Plant Survey Flag [F]", func():
+		if current_selected == Vector2i(999, 999) or last_simulation == null:
+			return
+		var existing := last_simulation.flag_at(current_selected)
+		if not existing.is_empty():
+			remove_flag_requested.emit(int(existing["id"]))
+		else:
+			place_flag_requested.emit(current_selected)
+	)
+	details_flag_button.visible = false
+	details_flag_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(details_flag_button, Color(0.32, 0.78, 0.92), 8, 4, 5)
+	details_box.add_child(details_flag_button)
+
 
 func _build_comms_banner(root: Control) -> void:
 	comms_banner = CommsBanner.new()
@@ -295,6 +332,22 @@ func _build_comms_banner(root: Control) -> void:
 	comms_banner.focus_cell_requested.connect(func(cell: Vector2i): focus_cell_requested.emit(cell))
 	root.add_child(comms_banner)
 	event_log = comms_banner.message_label
+
+
+func _build_survey_flags_panel(root: Control) -> void:
+	survey_flags_panel = SurveyFlagsPanel.new()
+	survey_flags_panel.anchor_left = 1.0
+	survey_flags_panel.anchor_top = 0.0
+	survey_flags_panel.anchor_right = 1.0
+	survey_flags_panel.anchor_bottom = 0.0
+	survey_flags_panel.offset_left = -332
+	survey_flags_panel.offset_top = 198
+	survey_flags_panel.offset_right = -12
+	survey_flags_panel.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	survey_flags_panel.focus_cell_requested.connect(func(cell: Vector2i): focus_cell_requested.emit(cell))
+	survey_flags_panel.remove_flag_requested.connect(func(flag_id: int): remove_flag_requested.emit(flag_id))
+	survey_flags_panel.auto_flag_toggled.connect(func(enabled: bool): auto_flag_toggled.emit(enabled))
+	root.add_child(survey_flags_panel)
 
 
 func _build_overhead_map(root: Control) -> void:
@@ -324,6 +377,8 @@ func _build_deck(root: Control) -> void:
 	build_deck.tool_selected.connect(func(kind: String): tool_selected.emit(kind))
 	build_deck.tool_hovered.connect(_on_tool_hovered)
 	build_deck.rotate_requested.connect(func(): rotate_requested.emit())
+	build_deck.flag_kind_selected.connect(func(kind: String): flag_kind_selected.emit(kind))
+	build_deck.auto_flag_toggled.connect(func(enabled: bool): auto_flag_toggled.emit(enabled))
 	root.add_child(build_deck)
 	tool_buttons = build_deck.tool_buttons
 	tool_label = build_deck.mode_label
@@ -424,6 +479,18 @@ func set_facing_mode(manual_facing: int) -> void:
 	build_deck.set_facing_mode(manual_facing)
 
 
+func set_flag_kind(kind: String) -> void:
+	if build_deck != null:
+		build_deck.set_flag_kind(kind)
+
+
+func set_auto_flag_state(enabled: bool) -> void:
+	if build_deck != null:
+		build_deck.set_auto_flag_state(enabled)
+	if survey_flags_panel != null:
+		survey_flags_panel.set_auto_flag_state(enabled)
+
+
 func toggle_overhead_map() -> void:
 	overhead_map.toggle_collapsed()
 
@@ -490,6 +557,8 @@ func update_state(simulation: ColonySimulation, paused: bool, speed: int,
 		speed_buttons[value].set_pressed_no_signal(value == speed)
 
 	build_deck.update_state(simulation)
+	if survey_flags_panel != null:
+		survey_flags_panel.update_flags(simulation)
 	overhead_map.update_map(simulation, selected, paused)
 	inspect(simulation, selected)
 
@@ -548,7 +617,8 @@ func update_delivery_status(simulation: ColonySimulation, selected: Vector2i) ->
 		]
 	horizon_bar.update_cycle(simulation.day, simulation.cycle_day(), simulation.is_night())
 	overhead_map.update_map(simulation, selected, pause_button.text == "Resume")
-	if simulation.buildings.has(selected) and simulation.buildings[selected]["kind"] == "landing_pad":
+	if (simulation.buildings.has(selected) and simulation.buildings[selected]["kind"] == "landing_pad") \
+			or simulation.prospect_jobs.has(selected):
 		inspect(simulation, selected)
 
 
@@ -649,6 +719,8 @@ func _service_port_mask(kind: String, facing: int) -> int:
 
 func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	current_selected = cell
+	details_prospect_button.visible = false
+	details_flag_button.visible = false
 	if not simulation.buildings.has(cell):
 		if simulation.power_lines.has(cell):
 			details_panel.visible = true
@@ -678,7 +750,7 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 		if not simulation.is_inside(cell):
 			details_panel.visible = false
 			details_title.text = "MODULE DETAILS"
-			inspector.text = "Click a module to inspect its properties, ports, power grid, and service corridor.\nFrosted ground contains ice."
+			inspector.text = "Click a module to inspect its properties, ports, power grid, and service corridor.\nSurvey tiles with a Science Lab to locate Water Ice, Ilmenite, and Helium-3."
 			return
 		details_panel.visible = true
 		details_title.text = "TILE DETAILS"
@@ -689,8 +761,60 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 			lines.append("Graded construction pad.")
 		else:
 			lines.append("Rough regolith: bulldoze or build to level it.")
-		if simulation.has_ice(cell):
-			lines.append("Ice deposit: suitable for an ice extractor.")
+
+		var sub := simulation.subsurface_at(cell)
+		lines.append("")
+		if bool(sub.get("surveyed", false)):
+			lines.append("Subsurface (Surveyed):")
+			if bool(sub.get("ice", false)):
+				lines.append("Water Ice: %.0f%% grade (Ice Drill ready)" % (float(sub.get("ice_grade", 0.0)) * 100.0))
+			else:
+				lines.append("Water Ice: None")
+			lines.append("Ilmenite / O2: %.1f%%" % float(sub.get("ilmenite_pct", 0.0)))
+			var he3_ppb := float(sub.get("helium3_ppb", 0.0))
+			if bool(sub.get("has_helium3", false)):
+				lines.append("Helium-3: %.1f ppb (rich deposit)" % he3_ppb)
+			else:
+				lines.append("Helium-3: %.1f ppb" % he3_ppb)
+			var landmark := str(sub.get("landmark", ""))
+			if not landmark.is_empty():
+				lines.append("Landmark: %s" % landmark.replace("_", " ").capitalize())
+		else:
+			lines.append("Subsurface: UNSURVEYED (fog-of-war)")
+			if simulation.prospect_jobs.has(cell):
+				var job: Dictionary = simulation.prospect_jobs[cell]
+				var pct := clampf(float(job.get("progress", 0.0)), 0.0, 1.0) * 100.0
+				if bool(job.get("paused", false)):
+					lines.append("Prospect scan: %.0f%% (PAUSED)" % pct)
+					lines.append(str(job.get("pause_reason", "Science Lab offline.")))
+				else:
+					lines.append("Prospect scan: %.0f%% (in progress)" % pct)
+				details_prospect_button.text = "Cancel Prospect Scan"
+				details_prospect_button.visible = true
+			elif simulation.is_cell_in_lab_range(cell):
+				lines.append("In Science Lab prospecting range.")
+				details_prospect_button.text = "Prospect Tile [P]"
+				details_prospect_button.visible = true
+			else:
+				var max_r := SiteSurvey.BASE_LAB_PROSPECT_RADIUS + simulation.prospect_radius_bonus
+				lines.append("Out of Science Lab range (needs active, crewed lab within R=%d)." % max_r)
+
+		var existing_flag := simulation.flag_at(cell)
+		if not existing_flag.is_empty():
+			var fkind := str(existing_flag.get("kind", SiteSurvey.FLAG_NOTE))
+			var fstyle := SiteSurvey.flag_style(fkind)
+			lines.append("")
+			lines.append("Survey Flag #%d: [%s] %s" % [
+				int(existing_flag["id"]),
+				str(fstyle.get("icon", "NOTE")),
+				str(existing_flag.get("label", "Flag")),
+			])
+			details_flag_button.text = "Remove Survey Flag"
+			details_flag_button.visible = true
+		else:
+			details_flag_button.text = "Plant Survey Flag [F]"
+			details_flag_button.visible = true
+
 		inspector.text = "\n".join(lines)
 		return
 	details_panel.visible = true
@@ -737,6 +861,12 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 		lines.append("Reserve: %.1f / %.0f %s (%.0f%%)  |  Flow: %s" % [
 			cur_stored, storage_cap, storage_layer, fill_pct, flow_label
 		])
+	if building["kind"] == "lab":
+		var lab_r := simulation.effective_lab_prospect_radius(cell)
+		if lab_r > 0:
+			lines.append("Prospecting radius: R=%d tiles (active)" % lab_r)
+		else:
+			lines.append("Prospecting radius: OFFLINE (needs power & crew access)")
 	if building["kind"] == "landing_pad":
 		var delivery := simulation.delivery_for_cell(cell)
 		if not delivery.is_empty():
