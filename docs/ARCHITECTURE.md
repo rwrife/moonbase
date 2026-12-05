@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  research_tree.gd              # Data-driven branching research graph, validation and unlock state
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,8 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_hazard_system.gd        # Headless hazard forecasting, thermal runaway and repair tests
+  test_research_tree.gd        # Headless research graph validation, field trials and unlock tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +109,16 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Branching research tree backend
+
+[`ResearchTree`](../scripts/research_tree.gd) owns the data-driven technology graph, structural validation, and unlock state across four strategic branches (`energy`, `life_support`, `industry`, `habitation`) independently of UI (`#9`):
+
+- **Graph integrity validation:** `ResearchTree.validate_graph()` checks positive science costs and durations, valid branches, known prerequisite IDs, allowlisted unlock effect keys (`VALID_EFFECT_KEYS`), valid field-trial building kinds, and acyclicity via deterministic 3-color DFS.
+- **Authoritative simulation integration:** `ColonySimulation` validates prerequisites, optional active-module field trials, and science cost before charging via `start_research(tech_id)` (and supports proportional-refund `cancel_research()` to avoid balance traps). Active research advances daily only with safe crew and active Science Labs, and unlocked effects modify `effective_catalog()`, construction costs, habitat crew capacity, lab prospecting radius, daily science/mine outputs, and repair costs/speeds.
+- **Save/load persistence:** Uses the existing v2 `research` section (`unlocked`, `active`, `progress`) in `SaveSchema` so existing saves remain backward-compatible.
+
+A follow-up HUD/UX PR will add the Research Tree panel, progress indicators, and campaign objective display.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 
