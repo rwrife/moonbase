@@ -95,9 +95,23 @@ var crew_roles: Dictionary = {}
 var science := 0.0
 var exports := 0.0
 var utility_storage: Dictionary = {}
-var research_unlocked: Array[String] = []
-var research_active := ""
-var research_progress := 0.0
+var research_unlocked: Array[String]:
+	get:
+		return research.unlocked
+	set(value):
+		research.unlocked = value
+		research._rebuild_effect_cache()
+		_effective_catalog_dirty = true
+var research_active: String:
+	get:
+		return research.active_id
+	set(value):
+		research.active_id = value
+var research_progress: float:
+	get:
+		return research.progress_days
+	set(value):
+		research.progress_days = value
 var crew := 0
 var safe_crew := 0
 var scenario_id := DEFAULT_SCENARIO_ID
@@ -474,9 +488,7 @@ func set_building_stored(cell: Vector2i, layer: String, amount: float) -> bool:
 
 
 func _sync_research_mirrors() -> void:
-	research_unlocked = research.unlocked.duplicate()
-	research_active = research.active_id
-	research_progress = research.progress_days
+	pass
 
 
 func _active_building_kinds() -> Dictionary:
