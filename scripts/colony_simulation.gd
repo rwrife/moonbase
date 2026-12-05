@@ -78,6 +78,10 @@ var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
 ## Seeded forecastable hazard, thermal-runaway and mitigation controller.
 var hazards := HazardSystem.new()
+## Data-driven branching research tree controller.
+var research := ResearchTree.new()
+var _effective_catalog_cache: Dictionary = {}
+var _effective_catalog_dirty := true
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -136,9 +140,9 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	prospect_radius_bonus = 0
 	utility_storage.clear()
 	crew_roles.clear()
-	research_unlocked.clear()
-	research_active = ""
-	research_progress = 0.0
+	research.reset()
+	_effective_catalog_dirty = true
+	_sync_research_mirrors()
 	scenario_id = DEFAULT_SCENARIO_ID
 	scenario_flags.clear()
 	credits = STARTING_CREDITS
@@ -348,7 +352,11 @@ func set_solar_shelter(active: bool) -> void:
 func repair_cost(cell: Vector2i) -> Dictionary:
 	if not buildings.has(cell):
 		return {"credits": 0.0, "days": 0}
-	return HazardSystem.repair_estimate(str(buildings[cell]["kind"]), BuildingCatalog.DATA)
+	var estimate := HazardSystem.repair_estimate(str(buildings[cell]["kind"]), BuildingCatalog.DATA)
+	var discount := clampf(research.effect_value("repair_cost_discount", 0.0), 0.0, 0.75)
+	if discount > 0.0:
+		estimate["credits"] = maxf(1.0, roundf(float(estimate["credits"]) * (1.0 - discount)))
+	return estimate
 
 
 func repair_error(cell: Vector2i) -> String:
@@ -454,7 +462,7 @@ func set_building_stored(cell: Vector2i, layer: String, amount: float) -> bool:
 	if not buildings.has(cell):
 		return false
 	var building: Dictionary = buildings[cell]
-	var cap := BuildingCatalog.storage_capacity(str(building["kind"]), layer)
+	var cap := effective_storage_capacity(str(building["kind"]), layer)
 	if cap <= UtilityNetwork.EPSILON:
 		return false
 	if not building.has("stored") or not (building["stored"] is Dictionary):
@@ -463,6 +471,132 @@ func set_building_stored(cell: Vector2i, layer: String, amount: float) -> bool:
 	recalculate()
 	changed.emit()
 	return true
+
+
+func _sync_research_mirrors() -> void:
+	research_unlocked = research.unlocked.duplicate()
+	research_active = research.active_id
+	research_progress = research.progress_days
+
+
+func _active_building_kinds() -> Dictionary:
+	var kinds := {}
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		if is_building_operational(b) and not bool(b.get("isolated", false)) and bool(b.get("active", false)):
+			kinds[str(b["kind"])] = true
+	return kinds
+
+
+func effective_catalog() -> Dictionary:
+	if research.unlocked.is_empty():
+		return BuildingCatalog.DATA
+	if not _effective_catalog_dirty and not _effective_catalog_cache.is_empty():
+		return _effective_catalog_cache
+	var cat: Dictionary = {}
+	for kind: String in BuildingCatalog.DATA:
+		cat[kind] = (BuildingCatalog.DATA[kind] as Dictionary).duplicate(false)
+	var solar_mult := research.effect_value("solar_power_mult", 0.0)
+	if solar_mult > 0.0 and cat.has("solar"):
+		cat["solar"]["power"] = float(cat["solar"]["power"]) * (1.0 + solar_mult)
+	var bat_cap_mult := research.effect_value("battery_capacity_mult", 0.0)
+	var bat_rate_mult := research.effect_value("battery_rate_mult", 0.0)
+	if cat.has("battery"):
+		if bat_cap_mult > 0.0:
+			cat["battery"]["power_storage"] = float(cat["battery"]["power_storage"]) * (1.0 + bat_cap_mult)
+		if bat_rate_mult > 0.0:
+			cat["battery"]["power_charge_rate"] = float(cat["battery"]["power_charge_rate"]) * (1.0 + bat_rate_mult)
+			cat["battery"]["power_discharge_rate"] = float(cat["battery"]["power_discharge_rate"]) * (1.0 + bat_rate_mult)
+	var reactor_p_mult := research.effect_value("reactor_power_mult", 0.0)
+	var reactor_h_mult := research.effect_value("reactor_heat_mult", 0.0)
+	if cat.has("reactor"):
+		if reactor_p_mult > 0.0:
+			cat["reactor"]["power"] = float(cat["reactor"]["power"]) * (1.0 + reactor_p_mult)
+		if reactor_h_mult > 0.0:
+			cat["reactor"]["heat"] = float(cat["reactor"]["heat"]) * (1.0 + reactor_h_mult)
+	var water_out_mult := research.effect_value("water_output_mult", 0.0)
+	if water_out_mult > 0.0 and cat.has("ice"):
+		cat["ice"]["water"] = float(cat["ice"]["water"]) * (1.0 + water_out_mult)
+	var water_store_mult := research.effect_value("water_storage_mult", 0.0)
+	if water_store_mult > 0.0 and cat.has("water_tank"):
+		cat["water_tank"]["water_storage"] = float(cat["water_tank"]["water_storage"]) * (1.0 + water_store_mult)
+	var oxy_out_mult := research.effect_value("oxygen_output_mult", 0.0)
+	if oxy_out_mult > 0.0 and cat.has("oxygen"):
+		cat["oxygen"]["oxygen"] = float(cat["oxygen"]["oxygen"]) * (1.0 + oxy_out_mult)
+	var oxy_store_mult := research.effect_value("oxygen_storage_mult", 0.0)
+	if oxy_store_mult > 0.0 and cat.has("oxygen_tank"):
+		cat["oxygen_tank"]["oxygen_storage"] = float(cat["oxygen_tank"]["oxygen_storage"]) * (1.0 + oxy_store_mult)
+	var rad_mult := research.effect_value("radiator_rejection_mult", 0.0)
+	if rad_mult > 0.0 and cat.has("radiator"):
+		cat["radiator"]["heat_rejection"] = float(cat["radiator"]["heat_rejection"]) * (1.0 + rad_mult)
+	_effective_catalog_cache = cat
+	_effective_catalog_dirty = false
+	return _effective_catalog_cache
+
+
+func effective_storage_capacity(kind: String, layer: String) -> float:
+	if layer.is_empty():
+		return 0.0
+	var canonical := BuildingCatalog.canonical_kind(kind)
+	var cat := effective_catalog()
+	return float((cat.get(canonical, {}) as Dictionary).get(layer + "_storage", 0.0))
+
+
+func building_cost(kind: String) -> float:
+	var canonical := BuildingCatalog.canonical_kind(kind)
+	var base := float(BuildingCatalog.definition(canonical).get("cost", 0.0))
+	var discount := clampf(research.effect_value("build_cost_discount", 0.0), 0.0, 0.75)
+	if discount <= 0.0:
+		return base
+	return maxf(1.0, roundf(base * (1.0 - discount)))
+
+
+func habitat_crew_capacity() -> int:
+	return 8 + int(roundf(research.effect_value("habitat_crew_bonus", 0.0)))
+
+
+func research_error(tech_id: String) -> String:
+	return research.start_error(tech_id, science, _active_building_kinds())
+
+
+func start_research(tech_id: String) -> bool:
+	var err := research_error(tech_id)
+	if not err.is_empty():
+		report(err)
+		return false
+	var cost := research.begin_research(tech_id)
+	science = maxf(0.0, science - cost)
+	_sync_research_mirrors()
+	var def := ResearchTree.definition(tech_id)
+	report("Research started: %s (%.0f sci, %.0f days)." % [
+		str(def["name"]), cost, float(def["days"])
+	])
+	changed.emit()
+	return true
+
+
+func cancel_research() -> bool:
+	var result := research.cancel_active()
+	if not bool(result["cancelled"]):
+		report("No active research project to cancel.")
+		return false
+	var refund := float(result["refund"])
+	science += refund
+	_sync_research_mirrors()
+	var def := ResearchTree.definition(str(result["tech_id"]))
+	report("Research cancelled: %s (refunded %.1f sci)." % [
+		str(def.get("name", result["tech_id"])), refund
+	])
+	changed.emit()
+	return true
+
+
+func has_research(tech_id: String) -> bool:
+	return research.is_unlocked(tech_id)
+
+
+func get_research_status() -> Dictionary:
+	return research.summary(science, _active_building_kinds())
 
 
 func _sync_delivery_for_pad_state(cell: Vector2i) -> void:
@@ -555,7 +689,8 @@ func effective_lab_prospect_radius(cell: Vector2i) -> int:
 	if not bool(b.get("crew_access", false)):
 		return 0
 	var base_r := int(BuildingCatalog.definition("lab").get("prospect_radius", SiteSurvey.BASE_LAB_PROSPECT_RADIUS))
-	return maxi(0, base_r + prospect_radius_bonus)
+	var research_bonus := int(roundf(research.effect_value("prospect_radius_bonus", 0.0)))
+	return maxi(0, base_r + prospect_radius_bonus + research_bonus)
 
 
 func operational_labs() -> Array[Vector2i]:
@@ -607,7 +742,7 @@ func prospect_error(cell: Vector2i) -> String:
 	if prospect_jobs.has(cell):
 		return "A prospecting scan is already queued on this tile."
 	if covering_lab_for_cell(cell) == NO_LAB_CELL:
-		var max_r := SiteSurvey.BASE_LAB_PROSPECT_RADIUS + prospect_radius_bonus
+		var max_r := SiteSurvey.BASE_LAB_PROSPECT_RADIUS + prospect_radius_bonus + int(roundf(research.effect_value("prospect_radius_bonus", 0.0)))
 		return "Out of Science Lab prospecting range (requires an active, crewed Science Lab within R=%d)." % max_r
 	return ""
 
@@ -904,7 +1039,7 @@ func placement_error(kind: String, cell: Vector2i) -> String:
 			return "This tile already has a power line."
 		if buildings.has(cell) and str(buildings[cell]["kind"]) != "tunnel":
 			return "This tile is occupied by a module."
-		if credits < float(BuildingCatalog.definition(canonical)["cost"]):
+		if credits < building_cost(canonical):
 			return "Insufficient credits."
 		return ""
 	if buildings.has(cell):
@@ -916,7 +1051,7 @@ func placement_error(kind: String, cell: Vector2i) -> String:
 		return "Unsurveyed tile: prospect within Science Lab range before extracting."
 	if canonical == "ice" and not has_ice(cell):
 		return "Ice extractors require a surveyed water-ice deposit."
-	if credits < float(def["cost"]):
+	if credits < building_cost(canonical):
 		return "Insufficient credits."
 	return ""
 
@@ -928,7 +1063,7 @@ func place(kind: String, cell: Vector2i, facing: int = -1) -> bool:
 		report(error)
 		return false
 	var canonical := BuildingCatalog.canonical_kind(kind)
-	credits -= float(BuildingCatalog.definition(canonical)["cost"])
+	credits -= building_cost(canonical)
 	_stow_flags_at(cell)
 	if canonical == "power_line":
 		_add_power_line(cell)
@@ -1029,7 +1164,7 @@ func place_line_path(kind: String, cells: Array[Vector2i]) -> int:
 	if to_place.is_empty():
 		report("Line is already in place along this path.")
 		return 0
-	var unit_cost := float(BuildingCatalog.definition(canonical)["cost"])
+	var unit_cost := building_cost(canonical)
 	var total_cost := unit_cost * float(to_place.size())
 	if credits < total_cost:
 		report("Insufficient credits (need %.0f cr for %d segments)." % [total_cost, to_place.size()])
@@ -1194,7 +1329,7 @@ func recalculate() -> void:
 		}
 
 	last_network_evaluation = UtilityNetwork.evaluate(
-		solver_nodes, is_night(), BuildingCatalog.DATA, reserve_policy, reserve_floor
+		solver_nodes, is_night(), effective_catalog(), reserve_policy, reserve_floor
 	)
 	var layer_graph: Dictionary = last_network_evaluation["layer_graph"]
 	var layer_results: Dictionary = last_network_evaluation["layer_results"]
@@ -1286,7 +1421,7 @@ func _refresh_storage_states(layer_graph: Dictionary, layer_results: Dictionary)
 		var b: Dictionary = buildings[cell]
 		var kind := str(b["kind"])
 		var layer := BuildingCatalog.storage_layer(kind)
-		var cap := BuildingCatalog.storage_capacity(kind, layer)
+		var cap := effective_storage_capacity(kind, layer)
 		b["storage_layer"] = layer
 		b["storage_capacity"] = cap
 		if layer.is_empty() or cap <= UtilityNetwork.EPSILON:
@@ -1329,10 +1464,11 @@ func _build_service_network_summary(
 		building["active"] = is_active
 		building["status_reason"] = str(reasons.get(cell, "Operational" if is_active else "Offline"))
 		if building["kind"] == "habitat" and is_building_operational(building) and not bool(building.get("isolated", false)):
-			crew += 8
+			var cap_crew := habitat_crew_capacity()
+			crew += cap_crew
 			if is_active:
-				local_safe_crew += 8
-				safe_crew += 8
+				local_safe_crew += cap_crew
+				safe_crew += cap_crew
 
 	var missing_crew_access := false
 	for cell in cells:
@@ -1644,23 +1780,36 @@ func tick() -> void:
 func _tick_day() -> void:
 	day += 1
 	recalculate()
-	if UtilityNetwork.apply_storage_step(buildings, last_network_evaluation, 1.0, BuildingCatalog.DATA):
+	if UtilityNetwork.apply_storage_step(buildings, last_network_evaluation, 1.0, effective_catalog()):
 		recalculate()
 	var upkeep := 0.0
 	var crew_safe := crew > 0 and safe_crew == crew
+	var science_mult := 1.0 + research.effect_value("science_output_mult", 0.0)
+	var mine_mult := 1.0 + research.effect_value("mine_output_mult", 0.0)
+	var active_labs := 0
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
 		var kind: String = building["kind"]
 		upkeep += float(BuildingCatalog.definition(kind)["upkeep"])
 		if building["active"] and crew_safe:
 			if kind == "lab":
-				science += 1.0
+				science += 1.0 * science_mult
+				active_labs += 1
 			elif kind == "mine":
-				exports += 2.0
-				credits += 24.0
+				exports += 2.0 * mine_mult
+				credits += 24.0 * mine_mult
 	credits -= upkeep
 	morale = clampf(morale + (0.5 if crew_safe else -3.0), 0.0, 100.0)
 	var needs_recalc := false
+	if crew_safe and active_labs > 0 and not research.active_id.is_empty():
+		var lab_days := 1.0 + 0.5 * float(active_labs - 1)
+		var r_step := research.step_day(lab_days)
+		_sync_research_mirrors()
+		if bool(r_step["completed"]):
+			_effective_catalog_dirty = true
+			needs_recalc = true
+			report("Research complete: %s." % str(r_step["name"]))
+	var repair_speed_mult := 1.0 + research.effect_value("repair_speed_mult", 0.0)
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
 		if (
@@ -1668,7 +1817,7 @@ func _tick_day() -> void:
 			and bool(building.get("repair_active", false))
 		):
 			var total_days := maxi(1, int(building.get("repair_days_total", 2)))
-			var speed := 1.0 if (crew_safe or crew == 0) else 0.5
+			var speed := (1.0 if (crew_safe or crew == 0) else 0.5) * repair_speed_mult
 			var progress := minf(1.0, float(building.get("repair_progress", 0.0)) + speed / float(total_days))
 			building["repair_progress"] = progress
 			if progress >= 1.0:
@@ -1684,7 +1833,7 @@ func _tick_day() -> void:
 		"blocked": blocked,
 		"crew": crew,
 		"safe_crew": safe_crew,
-		"catalog": BuildingCatalog.DATA,
+		"catalog": effective_catalog(),
 	})
 	var hazard_morale := float(hazard_step.get("morale_delta", 0.0))
 	if not is_zero_approx(hazard_morale):
@@ -1847,11 +1996,7 @@ func export_state() -> Dictionary:
 			"health": crew_health,
 			"roles": crew_roles.duplicate(true),
 		},
-		"research": {
-			"unlocked": research_unlocked.duplicate(),
-			"active": research_active,
-			"progress": research_progress,
-		},
+		"research": research.export_state(),
 		"scenario": {
 			"id": scenario_id,
 			"charter_complete": charter_complete,
@@ -1931,11 +2076,9 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 	morale = float(crew_sec["morale"])
 	crew_health = float(crew_sec["health"])
 	crew_roles = (crew_sec["roles"] as Dictionary).duplicate(true)
-	research_unlocked.clear()
-	for tech: String in resch_sec["unlocked"]:
-		research_unlocked.append(tech)
-	research_active = str(resch_sec["active"])
-	research_progress = float(resch_sec["progress"])
+	research.import_state(resch_sec)
+	_effective_catalog_dirty = true
+	_sync_research_mirrors()
 	scenario_id = str(scen_sec["id"])
 	charter_complete = bool(scen_sec["charter_complete"])
 	scenario_flags = (scen_sec["flags"] as Dictionary).duplicate(true)
