@@ -18,6 +18,14 @@ signal restore_backup_requested
 signal focus_cell_requested(cell: Vector2i)
 signal world_pan_requested(world_xz: Vector2)
 signal demolish_cell_requested(cell: Vector2i)
+signal repair_cell_requested(cell: Vector2i)
+signal service_cell_requested(cell: Vector2i)
+signal reinforce_cell_requested(cell: Vector2i)
+signal scram_reactor_requested(cell: Vector2i)
+signal isolate_cell_requested(cell: Vector2i, isolated: bool)
+signal solar_shelter_requested(active: bool)
+signal hazard_severity_requested(severity: String)
+signal destructive_hazards_requested(enabled: bool)
 
 var stats: Label
 var utilities: Label
@@ -33,6 +41,12 @@ var details_title: Label
 var close_details_button: Button
 var details_center_button: Button
 var details_demolish_button: Button
+var details_actions_box: VBoxContainer
+var details_repair_button: Button
+var details_service_button: Button
+var details_reinforce_button: Button
+var details_scram_button: Button
+var details_isolate_button: Button
 var inspector: Label
 var tool_label: Label
 var facing_label: Label
@@ -49,6 +63,7 @@ var led_gauges: Dictionary = {}
 var horizon_bar: HorizonBar
 var overhead_map: OverheadMap
 var comms_banner: CommsBanner
+var hazard_panel: HazardPanel
 var build_deck: BuildDeck
 var cursor_hint: PanelContainer
 var cursor_hint_label: Label
@@ -271,6 +286,63 @@ func _build_left_column(root: Control) -> void:
 	inspector.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	details_scroll.add_child(inspector)
 
+	details_actions_box = VBoxContainer.new()
+	details_actions_box.visible = false
+	details_actions_box.add_theme_constant_override("separation", 4)
+	details_box.add_child(details_actions_box)
+
+	details_repair_button = _button("Repair Module", func():
+		if current_selected != Vector2i(999, 999):
+			repair_cell_requested.emit(current_selected)
+	)
+	details_repair_button.visible = false
+	details_repair_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(details_repair_button, CapcomTheme.STATUS_OK, 8, 4, 5)
+	details_actions_box.add_child(details_repair_button)
+
+	details_scram_button = _button("EMERGENCY SCRAM", func():
+		if current_selected != Vector2i(999, 999):
+			scram_reactor_requested.emit(current_selected)
+	)
+	details_scram_button.visible = false
+	details_scram_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_button(details_scram_button, CapcomTheme.STATUS_CRIT, 8, 4, 5)
+	details_actions_box.add_child(details_scram_button)
+
+	var maint_row := HBoxContainer.new()
+	maint_row.add_theme_constant_override("separation", 4)
+	details_actions_box.add_child(maint_row)
+
+	details_service_button = _button("Service (15 cr)", func():
+		if current_selected != Vector2i(999, 999):
+			service_cell_requested.emit(current_selected)
+	)
+	details_service_button.visible = false
+	details_service_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details_service_button.add_theme_font_size_override("font_size", 10)
+	CapcomTheme.style_button(details_service_button, CapcomTheme.ACCENT_CYAN, 6, 3, 4)
+	maint_row.add_child(details_service_button)
+
+	details_reinforce_button = _button("Reinforce (25 cr)", func():
+		if current_selected != Vector2i(999, 999):
+			reinforce_cell_requested.emit(current_selected)
+	)
+	details_reinforce_button.visible = false
+	details_reinforce_button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	details_reinforce_button.add_theme_font_size_override("font_size", 10)
+	CapcomTheme.style_button(details_reinforce_button, CapcomTheme.STATUS_WARN, 6, 3, 4)
+	maint_row.add_child(details_reinforce_button)
+
+	details_isolate_button = _button("Isolate Module", func():
+		if current_selected != Vector2i(999, 999) and last_simulation != null and last_simulation.buildings.has(current_selected):
+			var cur_iso := bool(last_simulation.buildings[current_selected].get("isolated", false))
+			isolate_cell_requested.emit(current_selected, not cur_iso)
+	)
+	details_isolate_button.visible = false
+	details_isolate_button.add_theme_font_size_override("font_size", 10)
+	CapcomTheme.style_button(details_isolate_button, CapcomTheme.STATUS_WARN, 6, 3, 4)
+	details_actions_box.add_child(details_isolate_button)
+
 	details_demolish_button = _button("Demolish Module (+25% refund)", func():
 		if current_selected != Vector2i(999, 999):
 			demolish_cell_requested.emit(current_selected)
@@ -282,19 +354,32 @@ func _build_left_column(root: Control) -> void:
 
 
 func _build_comms_banner(root: Control) -> void:
+	var right_column := VBoxContainer.new()
+	right_column.name = "RightColumn"
+	right_column.anchor_left = 1.0
+	right_column.anchor_top = 0.0
+	right_column.anchor_right = 1.0
+	right_column.anchor_bottom = 0.0
+	right_column.offset_left = -332
+	right_column.offset_top = 82
+	right_column.offset_right = -12
+	right_column.grow_horizontal = Control.GROW_DIRECTION_BEGIN
+	right_column.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	right_column.add_theme_constant_override("separation", 6)
+	root.add_child(right_column)
+
 	comms_banner = CommsBanner.new()
-	comms_banner.anchor_left = 1.0
-	comms_banner.anchor_top = 0.0
-	comms_banner.anchor_right = 1.0
-	comms_banner.anchor_bottom = 0.0
-	comms_banner.offset_left = -332
-	comms_banner.offset_top = 82
-	comms_banner.offset_right = -12
-	comms_banner.grow_horizontal = Control.GROW_DIRECTION_BEGIN
 	comms_banner.action_tool_requested.connect(func(kind: String): tool_selected.emit(kind))
 	comms_banner.focus_cell_requested.connect(func(cell: Vector2i): focus_cell_requested.emit(cell))
-	root.add_child(comms_banner)
+	right_column.add_child(comms_banner)
 	event_log = comms_banner.message_label
+
+	hazard_panel = HazardPanel.new()
+	hazard_panel.hazard_severity_requested.connect(func(sev: String): hazard_severity_requested.emit(sev))
+	hazard_panel.destructive_hazards_toggled.connect(func(enabled: bool): destructive_hazards_requested.emit(enabled))
+	hazard_panel.solar_shelter_toggled.connect(func(active: bool): solar_shelter_requested.emit(active))
+	hazard_panel.focus_cell_requested.connect(func(cell: Vector2i): focus_cell_requested.emit(cell))
+	right_column.add_child(hazard_panel)
 
 
 func _build_overhead_map(root: Control) -> void:
@@ -485,6 +570,7 @@ func update_state(simulation: ColonySimulation, paused: bool, speed: int,
 	next_step_label.text = _recommended_next_step(simulation)
 
 	comms_banner.set_report(simulation.last_report, simulation, paused)
+	hazard_panel.update_state(simulation)
 	pause_button.text = "Resume" if paused else "Pause"
 	for value: int in speed_buttons:
 		speed_buttons[value].set_pressed_no_signal(value == speed)
@@ -508,6 +594,14 @@ func _net_daily_credits(simulation: ColonySimulation) -> float:
 func _recommended_next_step(simulation: ColonySimulation) -> String:
 	if simulation.charter_complete:
 		return "CHARTER COMPLETE! Keep expanding."
+	if simulation.hazards != null:
+		var ongoing := simulation.hazards.ongoing_hazards()
+		if not ongoing.is_empty():
+			var kind := str(ongoing[0].get("kind", ""))
+			return "HAZARD ACTIVE: %s — check Hazard Ops." % HazardPanel.hazard_title(kind)
+	for b: Dictionary in simulation.buildings.values():
+		if str(b.get("condition", ColonySimulation.CONDITION_OPERATIONAL)) == ColonySimulation.CONDITION_DAMAGED:
+			return "FAULT: Select damaged module to start repairs."
 	if simulation.safe_crew < simulation.crew:
 		return "ALERT: Restore power/water/O2/heat to habitats."
 	var has_reactor := false
@@ -650,6 +744,7 @@ func _service_port_mask(kind: String, facing: int) -> int:
 func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	current_selected = cell
 	if not simulation.buildings.has(cell):
+		_hide_details_hazard_actions()
 		if simulation.power_lines.has(cell):
 			details_panel.visible = true
 			details_demolish_button.visible = true
@@ -721,6 +816,32 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	]
 	if simulation.power_lines.has(cell):
 		lines.append("Overhead HV power line crossing present (demolish removes line first).")
+	if bool(building.get("isolated", false)):
+		lines.append("Isolation: ISOLATED from power & service networks")
+	if simulation.hazards != null:
+		var hz := simulation.hazards
+		var wear := hz.get_dust_wear(cell)
+		if wear > 0.001:
+			lines.append("Dust abrasion wear: %.0f%% (Service to clear)" % (wear * 100.0))
+		if hz.is_cell_reinforced(cell):
+			lines.append("Reinforced plating: %dd remaining" % int(hz.reinforced_cells.get(cell, 0)))
+		if str(building["kind"]) == "reactor":
+			var temp := hz.get_reactor_temp(cell)
+			var stage := hz.get_reactor_stage(cell).to_upper()
+			var crater_note := "  |  Crater containment (-60% spread)" if HazardSystem.is_crater_sited(cell, simulation.blocked) else ""
+			lines.append("Reactor core: %.0fC (%s)%s" % [temp, stage, crater_note])
+		for h: Dictionary in hz.active_hazards:
+			if HazardPanel.parse_target_cell(h) == cell:
+				var phase := str(h.get("phase", ""))
+				var timing := "ACTIVE (%dd left)" % int(h.get("duration_remaining", 1)) if phase == HazardSystem.PHASE_ACTIVE else "T-%dd" % int(h.get("warning_remaining", 0))
+				lines.append("Hazard [%s]: %s" % [timing, HazardPanel.hazard_title(str(h.get("kind", "")))])
+				var cause := str(h.get("cause", ""))
+				if not cause.is_empty():
+					lines.append("  Cause: %s" % cause)
+				var mitigation := str(h.get("mitigation", ""))
+				if not mitigation.is_empty():
+					lines.append("  Action: %s" % mitigation)
+	_update_details_hazard_actions(simulation, cell, building)
 	var storage_layer := str(building.get("storage_layer", ""))
 	var storage_cap := float(building.get("storage_capacity", 0.0))
 	if not storage_layer.is_empty() and storage_cap > 0.0:
@@ -768,6 +889,69 @@ func inspect(simulation: ColonySimulation, cell: Vector2i) -> void:
 	var s_shortages: Array[String] = snet["shortages"]
 	lines.append("Service shortage: " + ("none" if s_shortages.is_empty() else ", ".join(s_shortages)))
 	inspector.text = "\n".join(lines)
+
+
+func _hide_details_hazard_actions() -> void:
+	if details_actions_box != null:
+		details_actions_box.visible = false
+	for btn: Button in [
+		details_repair_button, details_service_button, details_reinforce_button,
+		details_scram_button, details_isolate_button
+	]:
+		if btn != null:
+			btn.visible = false
+
+
+func _update_details_hazard_actions(simulation: ColonySimulation, cell: Vector2i, building: Dictionary) -> void:
+	if details_actions_box == null:
+		return
+	details_actions_box.visible = true
+	var cond := str(building.get("condition", ColonySimulation.CONDITION_OPERATIONAL))
+	var is_operational := simulation.is_building_operational(building)
+	var is_damaged := cond == ColonySimulation.CONDITION_DAMAGED
+	var is_reactor := str(building.get("kind", "")) == "reactor"
+	var is_isolated := bool(building.get("isolated", false))
+
+	# Repair button (damaged modules)
+	details_repair_button.visible = is_damaged
+	if is_damaged:
+		var est := simulation.repair_cost(cell)
+		var err := simulation.repair_error(cell)
+		details_repair_button.text = "Repair (%.0f cr, %dd)" % [float(est["credits"]), int(est["days"])]
+		details_repair_button.disabled = not err.is_empty()
+		details_repair_button.tooltip_text = "Start repairs on this module" if err.is_empty() else err
+
+	# Preventive Maintenance & Reinforce buttons (operational modules)
+	details_service_button.visible = is_operational
+	if is_operational:
+		var srv_err := simulation.service_error(cell)
+		details_service_button.text = "Service (%.0f cr)" % HazardSystem.SERVICE_COST
+		details_service_button.disabled = not srv_err.is_empty()
+		details_service_button.tooltip_text = "Clear dust wear, cool reactor, and avert forecast equipment faults" if srv_err.is_empty() else srv_err
+
+	details_reinforce_button.visible = is_operational
+	if is_operational:
+		var reinf_err := simulation.reinforce_error(cell)
+		details_reinforce_button.text = "Reinforce (%.0f cr)" % HazardSystem.REINFORCE_COST
+		details_reinforce_button.disabled = not reinf_err.is_empty()
+		details_reinforce_button.tooltip_text = "Install 4-day meteoroid impact plating" if reinf_err.is_empty() else reinf_err
+
+	# Reactor SCRAM button
+	details_scram_button.visible = is_reactor
+	if is_reactor:
+		var temp := simulation.hazards.get_reactor_temp(cell) if simulation.hazards != null else 20.0
+		var stage := simulation.hazards.get_reactor_stage(cell) if simulation.hazards != null else HazardSystem.THERMAL_NOMINAL
+		details_scram_button.text = "EMERGENCY SCRAM (%.0fC)" % temp if stage == HazardSystem.THERMAL_CRITICAL else "SCRAM Reactor (%.0fC)" % temp
+		details_scram_button.tooltip_text = "Isolate reactor and force emergency core cooling (-45C)"
+
+	# Isolate / Reconnect toggle
+	details_isolate_button.visible = true
+	details_isolate_button.text = "Reconnect to Grid" if is_isolated else "Isolate Module"
+	details_isolate_button.tooltip_text = (
+		"Reconnect this module to power and service networks"
+		if is_isolated else
+		"Disconnect this module from power and service networks"
+	)
 
 
 func update_save_status(message: String, is_error: bool = false,
