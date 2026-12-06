@@ -129,26 +129,39 @@ func _evaluate_context(message: String, simulation: ColonySimulation) -> void:
 
 	var damaged_cell := _find_damaged_cell(simulation)
 	var offline_hab := _find_offline_habitat(simulation)
+	var active_hazard := _first_hazard(simulation, true)
+	var forecast_hazard := _first_hazard(simulation, false)
 
-	if damaged_cell != Vector2i(999, 999) or "life-support alert" in lower or "fault" in lower:
+	if damaged_cell != Vector2i(999, 999) or not active_hazard.is_empty() or "life-support alert" in lower or "fault" in lower or "meltdown" in lower or "runaway" in lower:
 		severity = "critical"
 		severity_badge.text = "ALERT!"
 		severity_badge.add_theme_color_override("font_color", CapcomTheme.STATUS_CRIT)
 		speaker_label.text = "CAPCOM // EMERGENCY"
 		speaker_label.add_theme_color_override("font_color", CapcomTheme.STATUS_CRIT)
-		var target := damaged_cell if damaged_cell != Vector2i(999, 999) else offline_hab
+		var hazard_target := HazardPanel.parse_target_cell(active_hazard) if not active_hazard.is_empty() else HazardSystem.NO_TARGET_CELL
+		var target := (
+			hazard_target if hazard_target != HazardSystem.NO_TARGET_CELL else
+			damaged_cell if damaged_cell != Vector2i(999, 999) else
+			offline_hab
+		)
 		if target != Vector2i(999, 999):
 			action_cell = target
-			action_button.text = "FOCUS PROBLEM"
+			action_button.text = "FOCUS HAZARD" if hazard_target != HazardSystem.NO_TARGET_CELL else "FOCUS PROBLEM"
 			CapcomTheme.style_button(action_button, CapcomTheme.STATUS_CRIT, 10, 4, 5)
 			action_button.visible = true
-	elif "lunar night" in lower or "deficit" in lower or "insufficient" in lower or _night_warning(simulation):
+	elif not forecast_hazard.is_empty() or "lunar night" in lower or "deficit" in lower or "insufficient" in lower or _night_warning(simulation):
 		severity = "caution"
-		severity_badge.text = "CAUTION"
+		severity_badge.text = "FORECAST" if not forecast_hazard.is_empty() else "CAUTION"
 		severity_badge.add_theme_color_override("font_color", CapcomTheme.STATUS_WARN)
-		speaker_label.text = "CAPCOM // ADVISORY"
+		speaker_label.text = "CAPCOM // HAZARD" if not forecast_hazard.is_empty() else "CAPCOM // ADVISORY"
 		speaker_label.add_theme_color_override("font_color", CapcomTheme.STATUS_WARN)
-		if "deficit" in lower:
+		var forecast_target := HazardPanel.parse_target_cell(forecast_hazard) if not forecast_hazard.is_empty() else HazardSystem.NO_TARGET_CELL
+		if forecast_target != HazardSystem.NO_TARGET_CELL:
+			action_cell = forecast_target
+			action_button.text = "FOCUS TARGET"
+			CapcomTheme.style_button(action_button, CapcomTheme.STATUS_WARN, 10, 4, 5)
+			action_button.visible = true
+		elif "deficit" in lower:
 			action_kind = "mine"
 			action_button.text = "BUILD REFINERY"
 			CapcomTheme.style_button(action_button, CapcomTheme.STATUS_WARN, 10, 4, 5)
@@ -222,6 +235,13 @@ func _find_offline_habitat(simulation: ColonySimulation) -> Vector2i:
 		if b["kind"] == "habitat" and not bool(b["active"]):
 			return cell
 	return Vector2i(999, 999)
+
+
+func _first_hazard(simulation: ColonySimulation, ongoing: bool) -> Dictionary:
+	if simulation == null or simulation.hazards == null:
+		return {}
+	var items := simulation.hazards.ongoing_hazards() if ongoing else simulation.hazards.forecasts()
+	return {} if items.is_empty() else items[0]
 
 
 func _on_action_pressed() -> void:

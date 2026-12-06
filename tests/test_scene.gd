@@ -47,6 +47,7 @@ func run() -> void:
 	await check_landing_pad_and_supply_ships(game)
 	await check_save_load_and_recovery_ui(game)
 	await check_capcom_hud_and_overhead_map(game)
+	await check_hazard_hud_and_repair_controls(game)
 	check(game.camera_rig.camera.projection == Camera3D.PROJECTION_ORTHOGONAL,
 		"Gameplay camera must be orthographic")
 	for entry in [
@@ -1030,6 +1031,130 @@ func check_prospecting_and_survey_flag_visuals(game: ColonyGame) -> void:
 	var revealed_px := site.overlay_image.get_pixel(scan_cell.x + 10, scan_cell.y + 10)
 	check(revealed_px.a > 0.5,
 		"Completing prospecting scan must clear geological fog-of-war in overlay_image")
+
+	game.restart()
+	await process_frame
+
+
+func check_hazard_hud_and_repair_controls(game: ColonyGame) -> void:
+	game.restart()
+	await process_frame
+	var hud := game.hud
+	var hp := hud.hazard_panel
+	var sim := game.simulation
+	check(hp != null, "ColonyHUD must mount HazardPanel")
+	check(hp.status_badge.text == "OFF", "HazardPanel must start in OFF sandbox state")
+	check(not hp.destructive_button.button_pressed and hp.destructive_button.text == "SAFE",
+		"HazardPanel must start in SAFE non-destructive mode")
+
+	# 1. Sandbox severity & destructive mode toggles
+	hp.severity_buttons[HazardSystem.SEVERITY_STANDARD].pressed.emit()
+	await process_frame
+	check(sim.hazards.severity == HazardSystem.SEVERITY_STANDARD,
+		"Clicking STD severity button must set simulation hazard severity to standard")
+	check(hp.status_badge.text == "CLEAR", "HazardPanel badge must show CLEAR when enabled with no hazards")
+
+	hp.destructive_button.button_pressed = true
+	hp.destructive_button.pressed.emit()
+	await process_frame
+	check(sim.hazards.destructive_enabled,
+		"Toggling destructive button must enable destructive hazards in simulation")
+	check(hp.destructive_button.text == "LETHAL", "Destructive button must display LETHAL when enabled")
+
+	# 2. Forecast hazard -> HazardPanel WATCH + CommsBanner FORECAST + Solar Shelter prompt
+	sim.hazards.schedule_hazard(HazardSystem.HAZARD_SOLAR_FLARE, sim.day, HazardSystem.NO_TARGET_CELL, 2, 2, false)
+	game.refresh()
+	await process_frame
+	check(hp.status_badge.text == "WATCH (1)", "Forecasted hazard must update HazardPanel badge to WATCH (1)")
+	check(hp.hazard_list_box.get_child_count() == 1, "HazardPanel must render one card for forecasted hazard")
+	check("Flare Incoming" in hp.shelter_button.text,
+		"Solar Shelter button must prompt when a solar flare is forecast")
+	check(hud.comms_banner.severity == "caution" and hud.comms_banner.severity_badge.text == "FORECAST",
+		"CommsBanner must escalate to FORECAST caution when a hazard is forecasted")
+
+	hp.shelter_button.button_pressed = true
+	hp.shelter_button.pressed.emit()
+	await process_frame
+	check(sim.hazards.solar_shelter_active and "ENGAGED" in hp.shelter_button.text,
+		"Solar Shelter toggle must engage simulation shelter posture")
+
+	# 3. Active targeted hazard -> HazardPanel ACTIVE + CommsBanner critical ALERT + Focus target
+	var hab_cell := Vector2i(-1, 0)
+	sim.hazards.schedule_hazard(HazardSystem.HAZARD_METEOROID_IMPACT, sim.day, hab_cell, 0, 1, false)
+	game.refresh()
+	await process_frame
+	check(hp.status_badge.text == "ACTIVE (1)", "Active hazard must update HazardPanel badge to ACTIVE (1)")
+	check(hud.comms_banner.severity == "critical" and hud.comms_banner.action_button.visible
+		and hud.comms_banner.action_cell == hab_cell,
+		"CommsBanner must escalate to critical ALERT with FOCUS HAZARD action for active targeted hazard")
+
+	# 4. DetailsPanel controls: Service, Reinforce, Isolate/Reconnect, Repair
+	sim.hazards.dust_wear[hab_cell] = 0.4
+	sim.hazards.schedule_hazard(HazardSystem.HAZARD_EQUIPMENT_FAILURE, sim.day, hab_cell, 1, 1, false)
+	game.activate_cell(hab_cell)
+	await process_frame
+	check("Dust abrasion wear: 40%" in hud.inspector.text,
+		"Inspector must display dust abrasion wear percentage")
+	check(hud.details_service_button.visible and not hud.details_service_button.disabled,
+		"Operational module must enable preventive Service button")
+	var cr_before_service := sim.credits
+	hud.details_service_button.pressed.emit()
+	await process_frame
+	check(is_equal_approx(sim.credits, cr_before_service - HazardSystem.SERVICE_COST),
+		"Service button must charge SERVICE_COST through ColonySimulation")
+	check(is_zero_approx(sim.hazards.get_dust_wear(hab_cell)),
+		"Service button must clear dust abrasion wear on selected module")
+
+	var cr_before_reinforce := sim.credits
+	hud.details_reinforce_button.pressed.emit()
+	await process_frame
+	check(is_equal_approx(sim.credits, cr_before_reinforce - HazardSystem.REINFORCE_COST),
+		"Reinforce button must charge REINFORCE_COST through ColonySimulation")
+	check(sim.hazards.is_cell_reinforced(hab_cell) and "Reinforced plating:" in hud.inspector.text,
+		"Reinforce button must reinforce cell and display countdown in inspector")
+
+	hud.details_isolate_button.pressed.emit()
+	await process_frame
+	check(bool(sim.buildings[hab_cell].get("isolated", false)),
+		"Isolate button must isolate selected module")
+	check("ISOLATED" in hud.inspector.text and hud.details_isolate_button.text == "Reconnect to Grid",
+		"Isolated module must show ISOLATED telemetry and Reconnect button")
+	hud.details_isolate_button.pressed.emit()
+	await process_frame
+	check(not bool(sim.buildings[hab_cell].get("isolated", false)),
+		"Reconnect button must reconnect isolated module")
+
+	# Damaged module Repair button
+	sim.set_building_condition(hab_cell, ColonySimulation.CONDITION_DAMAGED)
+	game.activate_cell(hab_cell)
+	await process_frame
+	check(hud.details_repair_button.visible and not hud.details_repair_button.disabled,
+		"Damaged module must show enabled Repair button when affordable")
+	var repair_est := sim.repair_cost(hab_cell)
+	var cr_before_repair := sim.credits
+	hud.details_repair_button.pressed.emit()
+	await process_frame
+	check(str(sim.buildings[hab_cell]["condition"]) == ColonySimulation.CONDITION_REPAIRING,
+		"Repair button must transition damaged module to repairing")
+	check(is_equal_approx(sim.credits, cr_before_repair - float(repair_est["credits"])),
+		"Repair button must charge exact repair_cost credits")
+
+	# 5. Reactor core temp telemetry & SCRAM button
+	var reactor_cell := Vector2i(0, -1)
+	check(sim.place("reactor", reactor_cell), "Placing reactor at (0, -1) must succeed")
+	sim.hazards.reactor_temp[reactor_cell] = 78.0
+	game.activate_cell(reactor_cell)
+	await process_frame
+	check(hud.details_scram_button.visible and "EMERGENCY SCRAM" in hud.details_scram_button.text,
+		"Critical reactor must show EMERGENCY SCRAM button")
+	check("Reactor core: 78C (CRITICAL)" in hud.inspector.text,
+		"Inspector must display reactor core temperature and thermal stage")
+	hud.details_scram_button.pressed.emit()
+	await process_frame
+	check(bool(sim.buildings[reactor_cell].get("isolated", false)),
+		"SCRAM button must isolate reactor")
+	check(sim.hazards.get_reactor_temp(reactor_cell) < 40.0,
+		"SCRAM button must cool reactor core below elevated threshold")
 
 	game.restart()
 	await process_frame

@@ -105,7 +105,7 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Sandbox and destructive gating:** Severity (`off`, `low`, `standard`, `high`) defaults to `off` and `destructive_enabled` defaults to `false`, preserving baseline accounting and ensuring destructive impacts are never active before repair/resilience UX is wired.
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
-HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+- **HUD & player controls (`scripts/ui/hazard_panel.gd`, `scripts/ui/comms_banner.gd`, `scripts/colony_hud.gd`):** `HazardPanel` renders sandbox severity (`OFF`/`LOW`/`STD`/`HIGH`) and destructive-mode (`SAFE`/`LETHAL`) toggles, colony-wide Solar Shelter posture, and active/forecasted hazard cards with countdowns, cause chains, mitigation actions, and 1-click target focus. `CommsBanner` escalates forecasted and active hazards, while `DetailsPanel` exposes Repair, Preventive Maintenance (Service), Reinforce, Isolate/Reconnect, and Reactor SCRAM buttons alongside dust wear, plating, and core-temperature telemetry; all buttons delegate to `ColonySimulation` via `ColonyHUD` signals wired in `ColonyGame`.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 

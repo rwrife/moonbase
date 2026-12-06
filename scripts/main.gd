@@ -52,6 +52,23 @@ func _ready() -> void:
 	hud.focus_cell_requested.connect(focus_cell)
 	hud.world_pan_requested.connect(pan_camera_to_world)
 	hud.demolish_cell_requested.connect(_demolish_specific_cell)
+	hud.repair_cell_requested.connect(func(cell: Vector2i): simulation.start_repair(cell))
+	hud.service_cell_requested.connect(func(cell: Vector2i): simulation.service_building(cell))
+	hud.reinforce_cell_requested.connect(func(cell: Vector2i): simulation.reinforce_building(cell))
+	hud.scram_reactor_requested.connect(func(cell: Vector2i): simulation.scram_reactor(cell))
+	hud.isolate_cell_requested.connect(func(cell: Vector2i, isolated: bool):
+		if simulation.set_building_isolated(cell, isolated):
+			simulation.report("Module at (%d, %d) %s." % [cell.x, cell.y, "isolated" if isolated else "reconnected"])
+	)
+	hud.solar_shelter_requested.connect(func(active: bool): simulation.set_solar_shelter(active))
+	hud.hazard_severity_requested.connect(func(sev: String):
+		if simulation.set_hazard_severity(sev):
+			simulation.report("Hazard severity set to %s." % sev.to_upper())
+	)
+	hud.destructive_hazards_requested.connect(func(enabled: bool):
+		simulation.set_destructive_hazards_enabled(enabled)
+		simulation.report("Destructive hazards %s." % ("enabled" if enabled else "disabled (safe mode)"))
+	)
 	simulation.changed.connect(refresh)
 	simulation.notification.connect(func(message: String):
 		hud.show_notification(message, simulation, paused)
