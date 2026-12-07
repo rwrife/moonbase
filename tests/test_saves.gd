@@ -83,6 +83,7 @@ func test_round_trip_and_determinism() -> void:
 
 	# Advance time to a fractional day mid-delivery and advance RNG state.
 	sim.advance(7.45)
+	sim.crew_health = 92.5
 	for i in range(17):
 		sim.rng.randi()
 

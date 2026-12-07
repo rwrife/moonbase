@@ -78,6 +78,9 @@ var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
 ## Seeded forecastable hazard, thermal-runaway and mitigation controller.
 var hazards := HazardSystem.new()
+## Deterministic crew specialties, workload/fatigue, health, comfort and morale controller.
+var crew_ops := CrewSystem.new()
+var last_crew_evaluation: Dictionary = {}
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -155,6 +158,8 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	reserve_floor = 0.25
 	hazards.reset()
+	crew_ops.reset()
+	last_crew_evaluation.clear()
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -341,8 +346,110 @@ func set_hazard_seed(new_seed: int) -> void:
 
 func set_solar_shelter(active: bool) -> void:
 	hazards.set_solar_shelter(active)
+	recalculate()
 	report("Solar shelter posture %s." % ("engaged" if active else "stood down"))
 	changed.emit()
+
+
+func set_shift_policy(policy: String) -> bool:
+	if not crew_ops.set_shift_policy(policy):
+		report("Unknown shift policy '%s'." % policy)
+		return false
+	recalculate()
+	report("Crew shift policy set to %s." % policy)
+	changed.emit()
+	return true
+
+
+func set_repair_priority(priority: String) -> bool:
+	if not crew_ops.set_repair_priority(priority):
+		report("Unknown repair priority '%s'." % priority)
+		return false
+	recalculate()
+	report("Crew repair priority set to %s." % priority)
+	changed.emit()
+	return true
+
+
+func set_habitat_mode(mode: String) -> bool:
+	if not crew_ops.set_habitat_mode(mode):
+		report("Unknown habitat mode '%s'." % mode)
+		return false
+	recalculate()
+	report("Habitat quarters mode set to %s." % mode)
+	changed.emit()
+	return true
+
+
+func set_recreation_budget(budget: String) -> bool:
+	if not crew_ops.set_recreation_budget(budget):
+		report("Unknown recreation budget '%s'." % budget)
+		return false
+	recalculate()
+	report("Crew recreation program set to %s." % budget)
+	changed.emit()
+	return true
+
+
+func set_tourists(count: int) -> bool:
+	if count < 0:
+		report("Tourist count cannot be negative.")
+		return false
+	if count > crew:
+		report("Cannot house %d tourists in %d total habitat bunks." % [count, crew])
+		return false
+	crew_ops.set_tourists(count, crew)
+	recalculate()
+	report("Colony tourist allocation set to %d/%d bunks." % [count, crew])
+	changed.emit()
+	return true
+
+
+func set_crew_roles(roles: Dictionary) -> bool:
+	var normalized: Dictionary = {}
+	var total := 0
+	for k in roles:
+		var role := str(k)
+		if not (role in CrewSystem.VALID_ROLES):
+			report("Unknown crew role '%s'." % role)
+			return false
+		var count := int(roles[k])
+		if count < 0:
+			report("Crew role count for '%s' cannot be negative." % role)
+			return false
+		normalized[role] = count
+		total += count
+	var worker_cap := maxi(0, crew - clampi(crew_ops.tourists, 0, crew))
+	if total > worker_cap:
+		report("Assigned roles (%d) exceed available worker capacity (%d)." % [total, worker_cap])
+		return false
+	crew_roles = normalized
+	recalculate()
+	changed.emit()
+	return true
+
+
+func set_crew_role(role: String, count: int) -> bool:
+	if not (role in CrewSystem.VALID_ROLES):
+		report("Unknown crew role '%s'." % role)
+		return false
+	var worker_cap := maxi(0, crew - clampi(crew_ops.tourists, 0, crew))
+	var updated := (
+		CrewSystem.effective_roles(worker_cap, crew_roles)
+		if crew_roles.is_empty() else crew_roles.duplicate(true)
+	)
+	updated[role] = count
+	return set_crew_roles(updated)
+
+
+func clear_custom_crew_roles() -> void:
+	crew_roles.clear()
+	recalculate()
+	changed.emit()
+
+
+func crew_summary() -> Dictionary:
+	return last_crew_evaluation.duplicate(true)
 
 
 func repair_cost(cell: Vector2i) -> Dictionary:
@@ -1279,6 +1386,24 @@ func recalculate() -> void:
 	networks = service_networks
 	_refresh_prospect_jobs_status()
 	_refresh_storage_states(layer_graph, layer_results)
+	_refresh_crew_state()
+
+
+func _crew_context() -> Dictionary:
+	return {
+		"buildings": buildings,
+		"catalog": BuildingCatalog.DATA,
+		"crew": crew,
+		"safe_crew": safe_crew,
+		"crew_roles": crew_roles,
+		"crew_health": crew_health,
+		"morale": morale,
+		"solar_shelter_active": hazards.solar_shelter_active,
+	}
+
+
+func _refresh_crew_state() -> void:
+	last_crew_evaluation = crew_ops.evaluate(_crew_context())
 
 
 func _refresh_storage_states(layer_graph: Dictionary, layer_results: Dictionary) -> void:
@@ -1329,10 +1454,11 @@ func _build_service_network_summary(
 		building["active"] = is_active
 		building["status_reason"] = str(reasons.get(cell, "Operational" if is_active else "Offline"))
 		if building["kind"] == "habitat" and is_building_operational(building) and not bool(building.get("isolated", false)):
-			crew += 8
+			var bunks := crew_ops.habitat_bunk_capacity()
+			crew += bunks
 			if is_active:
-				local_safe_crew += 8
-				safe_crew += 8
+				local_safe_crew += bunks
+				safe_crew += bunks
 
 	var missing_crew_access := false
 	for cell in cells:
@@ -1647,19 +1773,24 @@ func _tick_day() -> void:
 	if UtilityNetwork.apply_storage_step(buildings, last_network_evaluation, 1.0, BuildingCatalog.DATA):
 		recalculate()
 	var upkeep := 0.0
-	var crew_safe := crew > 0 and safe_crew == crew
+	var crew_eval := crew_ops.evaluate(_crew_context())
+	var crew_safe := bool(crew_eval["crew_safe"])
+	var lab_eff := float(crew_eval["lab_efficiency"])
+	var mine_eff := float(crew_eval["mine_efficiency"])
+	var repair_speed := float(crew_eval["repair_speed_multiplier"])
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
 		var kind: String = building["kind"]
 		upkeep += float(BuildingCatalog.definition(kind)["upkeep"])
 		if building["active"] and crew_safe:
 			if kind == "lab":
-				science += 1.0
+				science += 1.0 * lab_eff
 			elif kind == "mine":
-				exports += 2.0
-				credits += 24.0
-	credits -= upkeep
-	morale = clampf(morale + (0.5 if crew_safe else -3.0), 0.0, 100.0)
+				exports += 2.0 * mine_eff
+				credits += 24.0 * mine_eff
+	upkeep += float(crew_eval["recreation_upkeep"])
+	credits += float(crew_eval["tourism_revenue"]) - upkeep
+	morale = clampf(morale + float(crew_eval["morale_delta"]), 0.0, 100.0)
 	var needs_recalc := false
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
@@ -1668,8 +1799,7 @@ func _tick_day() -> void:
 			and bool(building.get("repair_active", false))
 		):
 			var total_days := maxi(1, int(building.get("repair_days_total", 2)))
-			var speed := 1.0 if (crew_safe or crew == 0) else 0.5
-			var progress := minf(1.0, float(building.get("repair_progress", 0.0)) + speed / float(total_days))
+			var progress := minf(1.0, float(building.get("repair_progress", 0.0)) + repair_speed / float(total_days))
 			building["repair_progress"] = progress
 			if progress >= 1.0:
 				building["condition"] = CONDITION_OPERATIONAL
@@ -1689,6 +1819,11 @@ func _tick_day() -> void:
 	var hazard_morale := float(hazard_step.get("morale_delta", 0.0))
 	if not is_zero_approx(hazard_morale):
 		morale = clampf(morale + hazard_morale, 0.0, 100.0)
+	var solar_flare_exposed := false
+	for h: Dictionary in hazards.active_hazards:
+		if str(h.get("kind", "")) == HazardSystem.HAZARD_SOLAR_FLARE and str(h.get("outcome", "")) == "crew_exposed":
+			solar_flare_exposed = true
+			break
 	for dmg: Dictionary in hazard_step.get("damaged_cells", []):
 		var dcell: Vector2i = dmg["cell"]
 		if buildings.has(dcell):
@@ -1700,8 +1835,16 @@ func _tick_day() -> void:
 			needs_recalc = true
 	for msg: String in hazard_step.get("reports", []):
 		report(msg)
+	var crew_step_ctx := _crew_context()
+	crew_step_ctx["solar_flare_exposed"] = solar_flare_exposed
+	var crew_step := crew_ops.step_day(crew_step_ctx)
+	crew_health = float(crew_step["health"])
+	for cmsg: String in crew_step.get("reports", []):
+		report(cmsg)
 	if needs_recalc:
 		recalculate()
+	else:
+		_refresh_crew_state()
 	if (day - 1) % CYCLE_DAYS == 0:
 		var grant := 300.0 + minf(science * 2.0, 300.0)
 		credits += grant
@@ -1873,6 +2016,7 @@ func export_state() -> Dictionary:
 		"power_lines": power_line_list,
 		"deliveries": delivery_list,
 		"hazards": hazards.export_state(),
+		"crew_ops": crew_ops.export_state(),
 	}
 
 
@@ -2046,6 +2190,10 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 		hazards.import_state(state["hazards"] as Dictionary)
 	else:
 		hazards.reset()
+	if state.has("crew_ops") and state["crew_ops"] is Dictionary:
+		crew_ops.import_state(state["crew_ops"] as Dictionary)
+	else:
+		crew_ops.reset()
 	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
 	for raw_job: Dictionary in state.get("prospect_jobs", []):
 		if not (raw_job.get("cell") is Array):
