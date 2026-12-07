@@ -220,7 +220,7 @@ static func _migrate_v1_to_v2(v1: Dictionary) -> Dictionary:
 		"power_lines": v1.get("power_lines", []),
 		"deliveries": v1.get("deliveries", []),
 	}
-	for opt_key in ["surveyed", "prospect_jobs", "flags", "hazards"]:
+	for opt_key in ["surveyed", "prospect_jobs", "flags", "hazards", "crew_ops"]:
 		if v1.has(opt_key):
 			v2[opt_key] = v1[opt_key]
 	return {"ok": true, "state": v2}
@@ -624,7 +624,7 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 	for opt_key in [
 		"survey_seed", "surveyed", "prospect_jobs", "flags",
 		"next_flag_id", "auto_flag_discoveries", "prospect_radius_bonus",
-		"hazards",
+		"hazards", "crew_ops",
 	]:
 		if raw.has(opt_key):
 			var v: Variant = raw[opt_key]

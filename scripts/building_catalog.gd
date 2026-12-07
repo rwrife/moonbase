@@ -70,6 +70,7 @@ const DATA: Dictionary = {
 		"color": Color(0.91, 0.58, 0.24),
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
+		"staff_role": "engineer", "staff_count": 1,
 		"description": "24 power and 12 heat, including at night (1-port terminal; wire remotely via power lines)."
 	},
 	"radiator": {
@@ -94,6 +95,7 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_S, DIR_E, DIR_W],
 		"requires_survey": true,
+		"staff_role": "engineer", "staff_count": 1,
 		"description": "10 water using 3 power (1-port terminal). Requires a surveyed water-ice deposit."
 	},
 	"water_tank": {
@@ -110,6 +112,7 @@ const DATA: Dictionary = {
 		"color": Color(0.38, 0.78, 0.56),
 		"service_ports": [DIR_S, DIR_N],
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"staff_role": "engineer", "staff_count": 1,
 		"description": "12 oxygen and 4 heat using 3 power and 2 water (2-port chainable)."
 	},
 	"oxygen_tank": {
@@ -127,6 +130,7 @@ const DATA: Dictionary = {
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
 		"requires_crew_access": true,
 		"prospect_radius": 5,
+		"staff_role": "scientist", "staff_count": 2,
 		"description": "1 science/day and R=5 prospecting range (2-port chainable). Requires power and service-corridor crew access."
 	},
 	"mine": {
@@ -135,6 +139,7 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S, DIR_N],
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
 		"requires_crew_access": true,
+		"staff_role": "technician", "staff_count": 2,
 		"description": "2 exports/day at 12 cr each (2-port chainable). Requires power and service-corridor crew access."
 	},
 	"landing_pad": {

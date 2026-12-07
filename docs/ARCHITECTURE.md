@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  crew_system.gd                # Deterministic crew roles, shifts/fatigue, health, non-lethal injuries, tourists and morale causes
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_crew_system.gd          # Headless crew roles, staffing, fatigue, injury recovery, tourists and morale tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +108,15 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Crew roles, health and morale-driven operations
+
+[`CrewSystem`](../scripts/crew_system.gd) owns deterministic crew specialties (`engineer`, `scientist`, `technician`, `medic`), shift capacity (`standard`, `overtime`, `rest`), workload/fatigue, habitat comfort/privacy/recreation tradeoffs (`habitat_mode`, `recreation_budget`), repair priorities (`balanced`, `emergency`, `production`), tourist separation, and explainable morale causes independently of rendering and UI (`#11`):
+
+- **Staffing and production rules:** Active facilities declare `staff_role` and `staff_count` in `BuildingCatalog` (`reactor`/`ice`/`oxygen` engineers, `lab` scientists, `mine` technicians). Staffing shortages, high fatigue, poor health, or cramped radiation shelter posture scale production efficiency transparently; zero available workers (including when tourists fill all habitat bunks) halts production without divide-by-zero errors.
+- **Explicit non-lethal injury and recovery policy:** Consistent with recoverable colony design, crew never permanently die. Prolonged life-support outages or unsheltered solar flares lower `crew_health` and incapacitate workers as `injured_workers`. Restoring habitat life support recovers `crew_health` (`+4.0/day` base plus `+2.5/day` per available medic) and heals injured workers back to duty.
+- **Tourists vs. essential workers:** Tourists occupy habitat bunks, compete for comfort/privacy, generate revenue only when habitats are safe and comfortable, and never count as essential workers.
+- **Persistence:** `crew.morale`, `crew.health`, `crew.roles`, and optional `crew_ops` state persist in versioned v2 saves (`SaveSchema`). HUD staffing/health overlays and crew support structures (`#23`) build on this backend in follow-up PRs.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 
