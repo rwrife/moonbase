@@ -681,7 +681,7 @@ func step_day(context: Dictionary) -> Dictionary:
 	else:
 		if workload_ratio > 1.0:
 			fatigue_delta += (workload_ratio - 1.0) * 14.0
-		else:
+		elif shift_policy != SHIFT_OVERTIME:
 			fatigue_delta -= 6.0
 		if shift_policy == SHIFT_OVERTIME and int(eval["total_staff_required"]) > 0:
 			fatigue_delta += 6.0

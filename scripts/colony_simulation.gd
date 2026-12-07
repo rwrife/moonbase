@@ -1824,6 +1824,11 @@ func _tick_day() -> void:
 		if str(h.get("kind", "")) == HazardSystem.HAZARD_SOLAR_FLARE and str(h.get("outcome", "")) == "crew_exposed":
 			solar_flare_exposed = true
 			break
+	if not solar_flare_exposed:
+		for ev: Dictionary in hazard_step.get("events", []):
+			if str(ev.get("kind", "")) == HazardSystem.HAZARD_SOLAR_FLARE and str(ev.get("outcome", "")) == "crew_exposed":
+				solar_flare_exposed = true
+				break
 	for dmg: Dictionary in hazard_step.get("damaged_cells", []):
 		var dcell: Vector2i = dmg["cell"]
 		if buildings.has(dcell):
