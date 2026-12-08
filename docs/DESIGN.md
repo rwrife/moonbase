@@ -48,9 +48,9 @@ punishment. A failed connection should identify the upstream cause.
 | Oxygen | Electrolysis, recycling, pressure zones, emergency reserves | Powered/watered life support, habitat demand |
 | Thermal | Heat production, transport, radiators, insulation, lunar night | Heat supply/demand in the shared network plus Thermal radiator arrays rejecting excess loop heat |
 | Crew | Roles, shifts, health, morale, workload, recreation, rescue | Habitat crew count and aggregate morale |
-| Economy | Imports, export contracts, market signals, upkeep, board commitments | Credits, upkeep, automatic refinery exports and periodic grants |
+| Economy | Imports, export contracts, market signals, upkeep, board commitments | Credits, upkeep, automatic refinery exports, periodic grants, plus LogisticsSystem backend (5-commodity exchange, 5-year history, Earth macro events, export contracts, Funding Board commitments, comfort-gated tourism, budget forecasting) |
 | Research | Branching technologies, science requirements, field trials | Science accumulation and founding objective only |
-| Logistics | Landing windows, payload mass, depots, rovers, routes, stockpiles | Starter landing pad, constructible extra pads, recurring +4 t supply landings every 6 days per pad |
+| Logistics | Landing windows, payload mass, depots, rovers, routes, stockpiles | Starter/extra landing pads (+4 t/visit), plus LogisticsSystem Earth import orders with payload mass limits, pad/storage validation, missed-window recovery, and resupply burn tracking |
 | Terrain | Polar ice, sunlit ridges, lava tubes, minerals, survey uncertainty | Deformable heightfield, bulldozer grading, immovable landmarks, ice strip |
 | Hazards | Solar flares, impacts, dust, failures, warning and repair | Predictable artificial night cycle; shared damage/repair visual states ready for #10 |
 | Modes | Tutorial campaign, authored scenarios, configurable sandbox | One founding scenario with continued play |

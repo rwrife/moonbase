@@ -78,6 +78,8 @@ var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
 ## Seeded forecastable hazard, thermal-runaway and mitigation controller.
 var hazards := HazardSystem.new()
+## Deterministic supply logistics, commodities exchange, contracts and board strategy.
+var logistics := LogisticsSystem.new()
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -155,6 +157,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	reserve_floor = 0.25
 	hazards.reset()
+	logistics.reset(site_seed ^ 0x4C4F47)
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -1702,6 +1705,26 @@ func _tick_day() -> void:
 		report(msg)
 	if needs_recalc:
 		recalculate()
+	var logistics_step := logistics.step_day({
+		"day": day,
+		"cycle_days": CYCLE_DAYS,
+		"operational_pad_ids": operational_landing_pad_ids(),
+		"crew": crew,
+		"crew_safe": crew_safe,
+		"morale": morale,
+		"spare_habitat_berths": spare_habitat_berths(),
+		"science": science,
+		"exports": exports,
+		"supplies": supplies,
+	})
+	var log_credits := float(logistics_step.get("credits_delta", 0.0))
+	if not is_zero_approx(log_credits):
+		credits += log_credits
+	var log_supplies := float(logistics_step.get("supplies_delta", 0.0))
+	if not is_zero_approx(log_supplies):
+		supplies = maxf(0.0, supplies + log_supplies)
+	for lmsg: String in logistics_step.get("reports", []):
+		report(lmsg)
 	if (day - 1) % CYCLE_DAYS == 0:
 		var grant := 300.0 + minf(science * 2.0, 300.0)
 		credits += grant
@@ -1734,6 +1757,162 @@ func totals(utility: String) -> Vector2:
 		result.x += float(network["supply"][utility])
 		result.y += float(network["demand"][utility])
 	return result
+
+
+func operational_landing_pad_ids() -> Array[int]:
+	var ids: Array[int] = []
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		if (
+			str(b["kind"]) == "landing_pad"
+			and is_building_operational(b)
+			and bool(b.get("active", false))
+			and not bool(b.get("isolated", false))
+		):
+			ids.append(int(b["id"]))
+	ids.sort()
+	return ids
+
+
+func spare_habitat_berths() -> int:
+	if crew <= 0 or safe_crew < crew:
+		return 0
+	var active_habs := 0
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		if str(b["kind"]) == "habitat" and bool(b.get("active", false)) and is_building_operational(b):
+			active_habs += 1
+	return active_habs * 2
+
+
+func order_earth_import(item: String, quantity: float, pad_id: int = -1) -> Dictionary:
+	var pad_ids := operational_landing_pad_ids()
+	var target_pad := pad_id
+	if target_pad < 0 and not pad_ids.is_empty():
+		target_pad = pad_ids[0]
+	var res := logistics.place_import_order(item, quantity, target_pad, day, credits, pad_ids)
+	if not bool(res["ok"]):
+		report(str(res["error"]))
+		return res
+	credits -= float(res["cost"])
+	report("Earth import #%d scheduled (%.1f %s to pad #%d, ETA day %d, -%.1f cr)." % [
+		int(res["order"]["id"]), quantity, item, target_pad, int(res["order"]["arrival_day"]), float(res["cost"])
+	])
+	changed.emit()
+	return res
+
+
+func reroute_import(order_id: int, new_pad_id: int) -> Dictionary:
+	var res := logistics.reroute_import_order(order_id, new_pad_id, day, operational_landing_pad_ids())
+	if not bool(res["ok"]):
+		report(str(res["error"]))
+		return res
+	report("Import #%d rerouted to Landing pad #%d (ETA day %d)." % [
+		order_id, new_pad_id, int(res["order"]["arrival_day"])
+	])
+	changed.emit()
+	return res
+
+
+func cancel_missed_import(order_id: int) -> Dictionary:
+	var res := logistics.cancel_missed_import(order_id)
+	if not bool(res["ok"]):
+		report(str(res["error"]))
+		return res
+	var refund := float(res["refund"])
+	credits += refund
+	report("Import #%d aborted after missed window (+%.1f cr refunded)." % [order_id, refund])
+	changed.emit()
+	return res
+
+
+func export_commodity(commodity: String, quantity: float) -> Dictionary:
+	var res := logistics.export_commodity_spot(commodity, quantity, operational_landing_pad_ids().size())
+	if not bool(res["ok"]):
+		report(str(res["error"]))
+		return res
+	var revenue := float(res["revenue"])
+	credits += revenue
+	exports += quantity
+	report("Exported %.1f %s on spot market (+%.1f cr)." % [quantity, commodity, revenue])
+	changed.emit()
+	return res
+
+
+func accept_contract(contract_id: int) -> Dictionary:
+	var res := logistics.accept_contract(contract_id)
+	if not bool(res["ok"]):
+		report(str(res["error"]))
+		return res
+	var c: Dictionary = res["contract"]
+	report("Contract #%d accepted: %s (due day %d, +%.0f cr)." % [
+		contract_id, str(c["title"]), int(c["deadline_day"]), float(c["reward"])
+	])
+	changed.emit()
+	return res
+
+
+func fulfill_contract(contract_id: int) -> Dictionary:
+	var res := logistics.fulfill_contract(contract_id, operational_landing_pad_ids().size())
+	if not bool(res["ok"]):
+		report(str(res["error"]))
+		return res
+	var reward := float(res["reward"])
+	var sci_bonus := float(res.get("science_bonus", 0.0))
+	var qty := float(res["quantity"])
+	credits += reward
+	science += sci_bonus
+	exports += qty
+	report("Contract #%d fulfilled (+%.0f cr%s)." % [
+		contract_id, reward, "" if is_zero_approx(sci_bonus) else ", +%.0f science" % sci_bonus
+	])
+	changed.emit()
+	return res
+
+
+func commit_funding_board(commitment_id: String) -> Dictionary:
+	var res := logistics.commit_to_board(commitment_id, day, CYCLE_DAYS, science, exports)
+	if not bool(res["ok"]):
+		report(str(res["error"]))
+		return res
+	var c: Dictionary = res["commitment"]
+	report("Funding Board commitment '%s' registered (review day %d)." % [
+		str(c["title"]), int(c["review_day"])
+	])
+	changed.emit()
+	return res
+
+
+func set_tourism_policy(enabled: bool, berths: int = 2) -> void:
+	logistics.set_tourism(enabled, berths)
+	if enabled:
+		report("Lunar tourism wing enabled (%d berths; requires safe crew and morale >= %.0f)." % [
+			logistics.tourist_berths, LogisticsSystem.TOURISM_MIN_MORALE
+		])
+	else:
+		report("Lunar tourism wing suspended.")
+	changed.emit()
+
+
+func budget_forecast() -> Dictionary:
+	var upkeep := 0.0
+	var daily_export_income := 0.0
+	var crew_safe := crew > 0 and safe_crew == crew
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		var kind: String = str(b["kind"])
+		upkeep += float(BuildingCatalog.definition(kind)["upkeep"])
+		if bool(b.get("active", false)) and crew_safe and kind == "mine":
+			daily_export_income += 24.0
+	return logistics.forecast_budget({
+		"credits": credits,
+		"daily_upkeep": upkeep,
+		"daily_export_income": daily_export_income,
+		"crew": crew,
+		"crew_safe": crew_safe,
+		"morale": morale,
+		"spare_habitat_berths": spare_habitat_berths(),
+	})
 
 
 func export_state() -> Dictionary:
@@ -1873,6 +2052,7 @@ func export_state() -> Dictionary:
 		"power_lines": power_line_list,
 		"deliveries": delivery_list,
 		"hazards": hazards.export_state(),
+		"logistics": logistics.export_state(),
 	}
 
 
@@ -2046,6 +2226,10 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 		hazards.import_state(state["hazards"] as Dictionary)
 	else:
 		hazards.reset()
+	if state.has("logistics") and state["logistics"] is Dictionary:
+		logistics.import_state(state["logistics"] as Dictionary)
+	else:
+		logistics.reset(site_seed ^ 0x4C4F47)
 	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
 	for raw_job: Dictionary in state.get("prospect_jobs", []):
 		if not (raw_job.get("cell") is Array):
