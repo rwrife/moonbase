@@ -239,6 +239,41 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 		return seed_check
 	var site_seed: int = seed_check["value"]
 
+	var site_id_raw: Variant = raw.get("site_id", SiteSurvey.DEFAULT_SITE_ID)
+	if not (site_id_raw is String) or not SiteSurvey.is_valid_site(str(site_id_raw)):
+		return _fail("invalid_schema", "Field 'site_id' has invalid value '%s'." % str(site_id_raw))
+	var site_id := str(site_id_raw)
+
+	var normalized_depletion: Array = []
+	if raw.has("deposit_depletion"):
+		var dep_raw: Variant = raw["deposit_depletion"]
+		if not (dep_raw is Array):
+			return _fail("invalid_schema", "Field 'deposit_depletion' must be an array.")
+		var seen_dep_cells: Dictionary = {}
+		for i in range((dep_raw as Array).size()):
+			var entry: Variant = dep_raw[i]
+			if not (entry is Dictionary):
+				return _fail("invalid_schema", "Field 'deposit_depletion[%d]' must be an object." % i)
+			var d: Dictionary = entry
+			var dcell_check := _require_cell(d.get("cell"), "deposit_depletion[%d].cell" % i)
+			if not dcell_check["ok"]:
+				return dcell_check
+			var dcell: Vector2i = dcell_check["value"]
+			if seen_dep_cells.has(dcell):
+				return _fail("invalid_schema", "Duplicate deposit_depletion cell [%d, %d]." % [dcell.x, dcell.y])
+			var ice_check := _require_number(d.get("ice", 0.0), "deposit_depletion[%d].ice" % i, 0.0)
+			if not ice_check["ok"]:
+				return ice_check
+			var ore_check := _require_number(d.get("ore", 0.0), "deposit_depletion[%d].ore" % i, 0.0)
+			if not ore_check["ok"]:
+				return ore_check
+			seen_dep_cells[dcell] = true
+			normalized_depletion.append({
+				"cell": [dcell.x, dcell.y],
+				"ice": float(ice_check["value"]),
+				"ore": float(ore_check["value"]),
+			})
+
 	# RNG state
 	if not (raw.get("rng") is Dictionary):
 		return _fail("invalid_schema", "Section 'rng' must be an object.")
@@ -579,6 +614,8 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 		"version": CURRENT_VERSION,
 		"colony_id": colony_id,
 		"site_seed": site_seed,
+		"site_id": site_id,
+		"deposit_depletion": normalized_depletion,
 		"rng": {
 			"seed": str(rng_seed_check["token"]),
 			"state": str(rng_state_check["token"]),

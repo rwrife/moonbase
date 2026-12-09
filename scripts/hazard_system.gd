@@ -297,6 +297,8 @@ func step_day(context: Dictionary) -> Dictionary:
 	var day := int(context.get("day", 1))
 	var buildings: Dictionary = context.get("buildings", {})
 	var blocked: Dictionary = context.get("blocked", {})
+	var sheltered_cells: Dictionary = context.get("sheltered_cells", {})
+	var radiation_multiplier := maxf(0.1, float(context.get("radiation_multiplier", 1.0)))
 	var crew := int(context.get("crew", 0))
 	var safe_crew := int(context.get("safe_crew", 0))
 	var has_observatory := _has_early_warning_facility(buildings)
@@ -324,11 +326,17 @@ func step_day(context: Dictionary) -> Dictionary:
 			h["warning_remaining"] = maxi(0, warn)
 			if warn <= 0:
 				h["phase"] = PHASE_ACTIVE
-				_on_hazard_activated(h, day, buildings, blocked, crew, safe_crew, result)
+				_on_hazard_activated(
+					h, day, buildings, blocked, sheltered_cells,
+					radiation_multiplier, crew, safe_crew, result
+				)
 			if str(h.get("phase", "")) != PHASE_RESOLVED:
 				next_active.append(h)
 		elif phase == PHASE_ACTIVE:
-			_apply_active_hazard_tick(h, day, buildings, blocked, crew, safe_crew, result)
+			_apply_active_hazard_tick(
+				h, day, buildings, blocked, sheltered_cells,
+				radiation_multiplier, crew, safe_crew, result
+			)
 			var dur := int(h.get("duration_remaining", 1)) - 1
 			h["duration_remaining"] = maxi(0, dur)
 			if dur <= 0:
@@ -436,6 +444,8 @@ func _on_hazard_activated(
 		day: int,
 		buildings: Dictionary,
 		blocked: Dictionary,
+		sheltered_cells: Dictionary,
+		radiation_multiplier: float,
 		crew: int,
 		safe_crew: int,
 		result: Dictionary
@@ -445,7 +455,12 @@ func _on_hazard_activated(
 	if kind == HAZARD_METEOROID_IMPACT:
 		var target := _dict_cell(h)
 		if target != NO_TARGET_CELL and buildings.has(target):
-			if is_cell_reinforced(target):
+			if sheltered_cells.has(target):
+				h["outcome"] = "mitigated_by_shelter"
+				result["reports"].append(
+					"Lava-tube rock canopy deflected meteoroid impact at (%d, %d)." % [target.x, target.y]
+				)
+			elif is_cell_reinforced(target):
 				h["outcome"] = "mitigated_by_reinforcement"
 				result["reports"].append(
 					"Reinforced plating deflected meteoroid impact at (%d, %d)." % [target.x, target.y]
@@ -502,7 +517,10 @@ func _on_hazard_activated(
 		_record_history(h)
 		_push_event(result, "resolved", h)
 	else:
-		_apply_active_hazard_tick(h, day, buildings, blocked, crew, safe_crew, result)
+		_apply_active_hazard_tick(
+			h, day, buildings, blocked, sheltered_cells,
+			radiation_multiplier, crew, safe_crew, result
+		)
 		h["duration_remaining"] = maxi(0, int(h.get("duration_remaining", 1)) - 1)
 		if int(h["duration_remaining"]) <= 0:
 			h["phase"] = PHASE_RESOLVED
@@ -517,18 +535,31 @@ func _apply_active_hazard_tick(
 		_day: int,
 		buildings: Dictionary,
 		_blocked: Dictionary,
+		sheltered_cells: Dictionary,
+		radiation_multiplier: float,
 		crew: int,
 		safe_crew: int,
 		result: Dictionary
 ) -> void:
 	var kind := str(h.get("kind", ""))
 	if kind == HAZARD_SOLAR_FLARE:
-		var sheltered := solar_shelter_active or (crew > 0 and safe_crew == crew)
+		var all_habs_sheltered := false
+		var hab_count := 0
+		var sheltered_habs := 0
+		for cell: Vector2i in buildings:
+			var b: Dictionary = buildings[cell]
+			if str(b.get("kind", "")) == "habitat":
+				hab_count += 1
+				if sheltered_cells.has(cell):
+					sheltered_habs += 1
+		if hab_count > 0 and sheltered_habs == hab_count:
+			all_habs_sheltered = true
+		var sheltered := solar_shelter_active or all_habs_sheltered or (crew > 0 and safe_crew == crew)
 		if sheltered:
 			h["outcome"] = "crew_sheltered"
 			result["reports"].append("Solar flare active: crew safely sheltered in pressurized habitats.")
 		else:
-			var penalty := 4.0 * _severity_multiplier()
+			var penalty := 4.0 * _severity_multiplier() * radiation_multiplier
 			result["morale_delta"] = float(result["morale_delta"]) - penalty
 			h["outcome"] = "crew_exposed"
 			result["reports"].append(
@@ -544,7 +575,7 @@ func _apply_active_hazard_tick(
 				continue
 			if str(b.get("condition", "operational")) != "operational":
 				continue
-			if is_cell_reinforced(cell):
+			if is_cell_reinforced(cell) or sheltered_cells.has(cell):
 				continue
 			var wear := minf(1.0, get_dust_wear(cell) + wear_step)
 			dust_wear[cell] = wear

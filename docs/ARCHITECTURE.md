@@ -47,6 +47,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_site_strategy.gd        # Headless multi-site strategic terrain, slopes, shelter and deposit depletion tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -114,6 +115,7 @@ HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sand
 - **Geological fog-of-war (`regolith.gdshader`):** `overlay_image` encodes `has_surveyed_ice` in `R` and `is_surveyed` in `A`, keeping unsurveyed deposits hidden and subtly cross-hatching unexplored regolith when the build/survey overlay is enabled.
 - **Persistent 3D survey flags (`scripts/survey_flag.gd`):** Vacuum-rigid tripod crossbar pennants color- and icon-coded from `SiteSurvey.FLAG_STYLES` (`ICE`, `TiO2`, `He3`, `LMK`, `NOTE`), synchronized by `flag_id` and automatically removed when deleted or auto-stowed on construction.
 - **Lab prospecting range rings and scan markers:** Each operational Science Lab renders a terrain-conforming coverage ring (toggled via `LunarSite.set_prospect_overlay`) and active `prospect_jobs` render ground scan markers whose scanner head rotates via `advance_modules(delta)` only while unpaused.
+- **Multi-site strategic terrain (`#4`):** `SiteSurvey` defines three deterministic lunar sites (`polar_crater_rim`, `mare_tranquillitatis`, `lava_tube_skylight`) as explicit gameplay abstractions with renderer-independent coordinate transforms (`cell_to_world_xz` / `world_xz_to_cell`) and per-cell `slope_deg`, `buildable_slope`, `sunlight_factor`, `sunlit_ridge`, `sheltered`, and finite `ice_reserve_max` / `ore_reserve_max` reserves. `ColonySimulation` enforces slope/lava-tube/exhausted-deposit placement rules, applies solar-ridge output scaling and lava-tube thermal/hazard shelter, tracks `deposit_depletion`, and persists `site_id` + `deposit_depletion` in `SaveSchema`. Site-selection UI and illumination/slope overlays build on this backend in a follow-up UX PR.
 
 ## Construction and camera
 
