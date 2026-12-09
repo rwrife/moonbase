@@ -47,6 +47,7 @@ static var _colony_serial := 0
 
 var colony_id := ""
 var site_seed := DEFAULT_SITE_SEED
+var site_id: String = SiteSurvey.DEFAULT_SITE_ID
 var rng := RandomNumberGenerator.new()
 var buildings: Dictionary = {}
 ## Dedicated HV power lines keyed by cell (can occupy open tiles or cross over tunnels).
@@ -58,6 +59,8 @@ var blocked: Dictionary = SiteSurvey.blocked_cells(MAP_RADIUS)
 ## Deterministic subsurface geology seed and generated deposit map (Vector2i -> Dictionary).
 var survey_seed: int = SiteSurvey.DEFAULT_SURVEY_SEED
 var subsurface: Dictionary = {}
+## Sparse extraction tracker keyed by cell (Vector2i -> {"ice": float, "ore": float}).
+var deposit_depletion: Dictionary = {}
 ## Cells whose subsurface geology has been surveyed (Vector2i -> true).
 var surveyed: Dictionary = {}
 ## Active or paused prospecting scan jobs keyed by target cell (Vector2i -> Dictionary).
@@ -112,8 +115,14 @@ static func _allocate_colony_id(seed_value: int) -> String:
 	return "colony-%d-%d-%d" % [seed_value, int(Time.get_unix_time_from_system()), _colony_serial]
 
 
-func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_survey_seed: int = -1) -> void:
+func reset(
+		new_seed: int = DEFAULT_SITE_SEED,
+		new_colony_id: String = "",
+		new_survey_seed: int = -1,
+		new_site_id: String = SiteSurvey.DEFAULT_SITE_ID
+) -> void:
 	site_seed = new_seed
+	site_id = SiteSurvey.canonical_site_id(new_site_id)
 	colony_id = new_colony_id if not new_colony_id.is_empty() else _allocate_colony_id(site_seed)
 	rng = RandomNumberGenerator.new()
 	rng.seed = site_seed
@@ -123,6 +132,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	deliveries.clear()
 	prospect_jobs.clear()
 	flags.clear()
+	deposit_depletion.clear()
 	next_flag_id = 1
 	if new_survey_seed >= 0:
 		survey_seed = new_survey_seed
@@ -130,7 +140,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 		survey_seed = new_seed
 	else:
 		survey_seed = SiteSurvey.DEFAULT_SURVEY_SEED
-	subsurface = SiteSurvey.generate_subsurface_map(MAP_RADIUS, survey_seed)
+	subsurface = SiteSurvey.generate_subsurface_map(MAP_RADIUS, survey_seed, site_id)
 	surveyed = SiteSurvey.starter_surveyed_cells(MAP_RADIUS)
 	auto_flag_discoveries = true
 	prospect_radius_bonus = 0
@@ -482,31 +492,138 @@ func _sync_delivery_for_pad_state(cell: Vector2i) -> void:
 			_refresh_delivery_phase(entry)
 
 
+func site_profile() -> Dictionary:
+	return SiteSurvey.site_profile(site_id)
+
+
+func cycle_days() -> int:
+	return maxi(1, int(site_profile().get("cycle_days", CYCLE_DAYS)))
+
+
+func daylight_days() -> int:
+	return clampi(int(site_profile().get("daylight_days", DAYLIGHT_DAYS)), 1, cycle_days())
+
+
 func is_night() -> bool:
-	return (day - 1) % CYCLE_DAYS >= DAYLIGHT_DAYS
+	return (day - 1) % cycle_days() >= daylight_days()
 
 
 func cycle_day() -> float:
-	return float((day - 1) % CYCLE_DAYS) + clampf(day_accumulator, 0.0, 1.0)
+	return float((day - 1) % cycle_days()) + clampf(day_accumulator, 0.0, 1.0)
 
 
 ## Returns a smooth illumination factor in [0.0, 1.0] (1.0 = full sunlight,
 ## 0.0 = full lunar night) with smoothstep dusk/dawn transitions.
 func daylight_factor() -> float:
 	var pos := cycle_day()
-	var dusk_start := float(DAYLIGHT_DAYS) - TWILIGHT_DAYS
-	var dawn_start := float(CYCLE_DAYS) - TWILIGHT_DAYS
+	var dl_days := float(daylight_days())
+	var cyc_days := float(cycle_days())
+	var dusk_start := dl_days - TWILIGHT_DAYS
+	var dawn_start := cyc_days - TWILIGHT_DAYS
 	if pos < dusk_start:
 		return 1.0
-	if pos < float(DAYLIGHT_DAYS):
-		return 1.0 - smoothstep(dusk_start, float(DAYLIGHT_DAYS), pos)
+	if pos < dl_days:
+		return 1.0 - smoothstep(dusk_start, dl_days, pos)
 	if pos < dawn_start:
 		return 0.0
-	return smoothstep(dawn_start, float(CYCLE_DAYS), pos)
+	return smoothstep(dawn_start, cyc_days, pos)
 
 
 func is_inside(cell: Vector2i) -> bool:
 	return absi(cell.x) <= MAP_RADIUS and absi(cell.y) <= MAP_RADIUS
+
+
+## Public surface/terrain properties visible without subsurface prospecting.
+func terrain_at(cell: Vector2i) -> Dictionary:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return {}
+	var entry: Dictionary = subsurface[cell]
+	return {
+		"site_id": site_id,
+		"slope_deg": float(entry.get("slope_deg", 0.0)),
+		"buildable_slope": bool(entry.get("buildable_slope", true)),
+		"sunlight_factor": float(entry.get("sunlight_factor", 1.0)),
+		"sunlit_ridge": bool(entry.get("sunlit_ridge", false)),
+		"sheltered": bool(entry.get("sheltered", false)),
+		"blocked_reason": str(blocked.get(cell, "")),
+	}
+
+
+func is_steep_slope(cell: Vector2i) -> bool:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return false
+	return not bool(subsurface[cell].get("buildable_slope", true))
+
+
+func is_sheltered(cell: Vector2i) -> bool:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return false
+	return bool(subsurface[cell].get("sheltered", false))
+
+
+func sheltered_cells_map() -> Dictionary:
+	var result: Dictionary = {}
+	for cell: Vector2i in subsurface:
+		if bool(subsurface[cell].get("sheltered", false)):
+			result[cell] = true
+	return result
+
+
+func sunlight_factor_at(cell: Vector2i) -> float:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return 1.0
+	return float(subsurface[cell].get("sunlight_factor", 1.0))
+
+
+func ice_remaining_at(cell: Vector2i) -> float:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return 0.0
+	var max_res := float(subsurface[cell].get("ice_reserve_max", 0.0))
+	if max_res <= UtilityNetwork.EPSILON:
+		return 0.0
+	var extracted := float((deposit_depletion.get(cell, {}) as Dictionary).get("ice", 0.0))
+	return maxf(0.0, max_res - extracted)
+
+
+func ore_remaining_at(cell: Vector2i) -> float:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return 0.0
+	var max_res := float(subsurface[cell].get("ore_reserve_max", 0.0))
+	if max_res <= UtilityNetwork.EPSILON:
+		return 0.0
+	var extracted := float((deposit_depletion.get(cell, {}) as Dictionary).get("ore", 0.0))
+	return maxf(0.0, max_res - extracted)
+
+
+func is_ice_exhausted(cell: Vector2i) -> bool:
+	if not has_ice(cell):
+		return false
+	return ice_remaining_at(cell) <= UtilityNetwork.EPSILON
+
+
+func is_ore_exhausted(cell: Vector2i) -> bool:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return false
+	var max_res := float(subsurface[cell].get("ore_reserve_max", 0.0))
+	if max_res <= UtilityNetwork.EPSILON:
+		return true
+	return ore_remaining_at(cell) <= UtilityNetwork.EPSILON
+
+
+func set_deposit_extracted(cell: Vector2i, resource_kind: String, extracted: float) -> bool:
+	if not is_inside(cell) or not subsurface.has(cell):
+		return false
+	if resource_kind != "ice" and resource_kind != "ore":
+		return false
+	var max_key := "ice_reserve_max" if resource_kind == "ice" else "ore_reserve_max"
+	var max_res := float(subsurface[cell].get(max_key, 0.0))
+	var clamped := clampf(extracted, 0.0, max_res)
+	if not deposit_depletion.has(cell):
+		deposit_depletion[cell] = {"ice": 0.0, "ore": 0.0}
+	deposit_depletion[cell][resource_kind] = clamped
+	recalculate()
+	changed.emit()
+	return true
 
 
 func has_ice(cell: Vector2i) -> bool:
@@ -522,13 +639,18 @@ func is_surveyed(cell: Vector2i) -> bool:
 
 
 func has_surveyed_ice(cell: Vector2i) -> bool:
-	return is_surveyed(cell) and has_ice(cell)
+	return is_surveyed(cell) and has_ice(cell) and not is_ice_exhausted(cell)
 
 
 func raw_subsurface_at(cell: Vector2i) -> Dictionary:
 	if not is_inside(cell) or not subsurface.has(cell):
 		return {}
-	return (subsurface[cell] as Dictionary).duplicate(true)
+	var info := (subsurface[cell] as Dictionary).duplicate(true)
+	info["ice_remaining"] = ice_remaining_at(cell)
+	info["ore_remaining"] = ore_remaining_at(cell)
+	info["ice_exhausted"] = is_ice_exhausted(cell)
+	info["ore_exhausted"] = is_ore_exhausted(cell)
+	return info
 
 
 ## Returns revealed subsurface geology for surveyed tiles, or {"surveyed": false} under fog-of-war.
@@ -899,6 +1021,11 @@ func placement_error(kind: String, cell: Vector2i) -> String:
 		return "Outside the surveyed site."
 	if blocked.has(cell):
 		return "An immovable %s blocks this tile." % blocked[cell]
+	if is_steep_slope(cell):
+		var slope := float(terrain_at(cell).get("slope_deg", SiteSurvey.MAX_BUILDABLE_SLOPE_DEG))
+		return "Slope is too steep (%.1f deg; max buildable %.0f deg)." % [
+			slope, SiteSurvey.MAX_BUILDABLE_SLOPE_DEG
+		]
 	if canonical == "power_line":
 		if power_lines.has(cell):
 			return "This tile already has a power line."
@@ -911,11 +1038,18 @@ func placement_error(kind: String, cell: Vector2i) -> String:
 		return "This tile is occupied."
 	if power_lines.has(cell) and canonical != "tunnel":
 		return "Remove the power line on this tile first."
+	if canonical == "solar" and is_sheltered(cell):
+		return "Solar arrays cannot operate inside a sheltered lava tube."
 	var def := BuildingCatalog.definition(canonical)
 	if bool(def.get("requires_survey", false)) and not is_surveyed(cell):
 		return "Unsurveyed tile: prospect within Science Lab range before extracting."
-	if canonical == "ice" and not has_ice(cell):
-		return "Ice extractors require a surveyed water-ice deposit."
+	if canonical == "ice":
+		if not has_ice(cell):
+			return "Ice extractors require a surveyed water-ice deposit."
+		if is_ice_exhausted(cell):
+			return "This water-ice deposit is exhausted."
+	if canonical == "mine" and is_ore_exhausted(cell):
+		return "This mineral deposit is exhausted."
 	if credits < float(def["cost"]):
 		return "Insufficient credits."
 	return ""
@@ -998,6 +1132,11 @@ func _line_cell_geometry_error(canonical: String, cell: Vector2i) -> String:
 		return "Outside the surveyed site."
 	if blocked.has(cell):
 		return "An immovable %s blocks this tile." % blocked[cell]
+	if is_steep_slope(cell):
+		var slope := float(terrain_at(cell).get("slope_deg", SiteSurvey.MAX_BUILDABLE_SLOPE_DEG))
+		return "Slope is too steep (%.1f deg; max buildable %.0f deg)." % [
+			slope, SiteSurvey.MAX_BUILDABLE_SLOPE_DEG
+		]
 	if canonical == "power_line":
 		if buildings.has(cell) and str(buildings[cell]["kind"]) != "tunnel":
 			return "This tile is occupied by a module."
@@ -1162,6 +1301,9 @@ func recalculate() -> void:
 	_refresh_connection_masks()
 
 	# Build per-layer directional port nodes for UtilityNetwork (buildings + standalone power_lines).
+	var profile := site_profile()
+	var solar_base_scale := float(profile.get("solar_base_scale", 1.0))
+	var shelter_heat_scale := float(profile.get("shelter_heat_scale", 0.65))
 	var solver_nodes: Dictionary = {}
 	for cell: Vector2i in buildings:
 		var b: Dictionary = buildings[cell]
@@ -1176,6 +1318,18 @@ func recalculate() -> void:
 			"oxygen": s_ports,
 			"heat": s_ports,
 		}
+		var out_scale: Dictionary = {}
+		var dem_scale: Dictionary = {}
+		if kind == "solar":
+			out_scale["power"] = sunlight_factor_at(cell) * solar_base_scale
+		elif kind == "ice" and is_ice_exhausted(cell):
+			out_scale["water"] = 0.0
+		if is_sheltered(cell):
+			dem_scale["heat"] = shelter_heat_scale
+		if not out_scale.is_empty():
+			node["output_scale"] = out_scale
+		if not dem_scale.is_empty():
+			node["demand_scale"] = dem_scale
 		solver_nodes[cell] = node
 	for cell: Vector2i in power_lines:
 		if solver_nodes.has(cell):
@@ -1345,6 +1499,12 @@ func _build_service_network_summary(
 			building["active"] = false
 			building["status_reason"] = "No crew access (connect service corridor to habitat)"
 			missing_crew_access = true
+		elif str(building["kind"]) == "ice" and is_ice_exhausted(cell):
+			building["active"] = false
+			building["status_reason"] = "Water-ice deposit exhausted"
+		elif str(building["kind"]) == "mine" and is_ore_exhausted(cell):
+			building["active"] = false
+			building["status_reason"] = "Mineral deposit exhausted"
 
 	var supply := {"power": 0.0, "water": 0.0, "oxygen": 0.0, "heat": 0.0}
 	var demand := {"power": 0.0, "water": 0.0, "oxygen": 0.0, "heat": 0.0}
@@ -1648,19 +1808,38 @@ func _tick_day() -> void:
 		recalculate()
 	var upkeep := 0.0
 	var crew_safe := crew > 0 and safe_crew == crew
+	var needs_recalc := false
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
 		var kind: String = building["kind"]
 		upkeep += float(BuildingCatalog.definition(kind)["upkeep"])
-		if building["active"] and crew_safe:
-			if kind == "lab":
-				science += 1.0
-			elif kind == "mine":
-				exports += 2.0
-				credits += 24.0
+		if building["active"]:
+			if kind == "ice" and not is_ice_exhausted(cell):
+				var ice_draw := float(BuildingCatalog.definition("ice").get("water", 4.0))
+				if not deposit_depletion.has(cell):
+					deposit_depletion[cell] = {"ice": 0.0, "ore": 0.0}
+				var max_ice := float(subsurface.get(cell, {}).get("ice_reserve_max", 0.0))
+				var new_ice := minf(max_ice, float(deposit_depletion[cell]["ice"]) + ice_draw)
+				deposit_depletion[cell]["ice"] = new_ice
+				if max_ice > UtilityNetwork.EPSILON and new_ice + UtilityNetwork.EPSILON >= max_ice:
+					needs_recalc = true
+					report("Water-ice deposit exhausted at (%d, %d)." % [cell.x, cell.y])
+			elif crew_safe:
+				if kind == "lab":
+					science += 1.0
+				elif kind == "mine" and not is_ore_exhausted(cell):
+					exports += 2.0
+					credits += 24.0
+					if not deposit_depletion.has(cell):
+						deposit_depletion[cell] = {"ice": 0.0, "ore": 0.0}
+					var max_ore := float(subsurface.get(cell, {}).get("ore_reserve_max", 0.0))
+					var new_ore := minf(max_ore, float(deposit_depletion[cell]["ore"]) + 2.0)
+					deposit_depletion[cell]["ore"] = new_ore
+					if max_ore > UtilityNetwork.EPSILON and new_ore + UtilityNetwork.EPSILON >= max_ore:
+						needs_recalc = true
+						report("Mineral deposit exhausted at (%d, %d)." % [cell.x, cell.y])
 	credits -= upkeep
 	morale = clampf(morale + (0.5 if crew_safe else -3.0), 0.0, 100.0)
-	var needs_recalc := false
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
 		if (
@@ -1682,6 +1861,8 @@ func _tick_day() -> void:
 		"day": day,
 		"buildings": buildings,
 		"blocked": blocked,
+		"sheltered_cells": sheltered_cells_map(),
+		"radiation_multiplier": float(site_profile().get("radiation_multiplier", 1.0)),
 		"crew": crew,
 		"safe_crew": safe_crew,
 		"catalog": BuildingCatalog.DATA,
@@ -1702,11 +1883,11 @@ func _tick_day() -> void:
 		report(msg)
 	if needs_recalc:
 		recalculate()
-	if (day - 1) % CYCLE_DAYS == 0:
+	if (day - 1) % cycle_days() == 0:
 		var grant := 300.0 + minf(science * 2.0, 300.0)
 		credits += grant
 		report("Funding board awarded %.0f credits for this cycle." % grant)
-	elif (day - 1) % CYCLE_DAYS == DAYLIGHT_DAYS:
+	elif (day - 1) % cycle_days() == daylight_days():
 		report("Lunar night: solar arrays offline. Check power and heat.")
 	elif not crew_safe:
 		report("Life-support alert: %d/%d crew supplied. Inspect upstream utilities." % [
@@ -1820,10 +2001,26 @@ func export_state() -> Dictionary:
 			"auto_placed": bool(f.get("auto_placed", false)),
 			"stowed": bool(f.get("stowed", false)),
 		})
+	var dep_cells: Array[Vector2i] = []
+	for cell: Vector2i in deposit_depletion:
+		dep_cells.append(cell)
+	dep_cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
+	var depletion_list: Array = []
+	for cell in dep_cells:
+		var entry: Dictionary = deposit_depletion[cell]
+		depletion_list.append({
+			"cell": [cell.x, cell.y],
+			"ice": float(entry.get("ice", 0.0)),
+			"ore": float(entry.get("ore", 0.0)),
+		})
 	return {
 		"version": SAVE_SCHEMA_VERSION,
 		"colony_id": colony_id,
 		"site_seed": site_seed,
+		"site_id": site_id,
+		"deposit_depletion": depletion_list,
 		"rng": {
 			"seed": str(rng.seed),
 			"state": str(rng.state),
@@ -1900,6 +2097,7 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 
 	colony_id = str(state["colony_id"])
 	site_seed = int(state["site_seed"])
+	site_id = SiteSurvey.canonical_site_id(str(state.get("site_id", SiteSurvey.DEFAULT_SITE_ID)))
 	rng = new_rng
 	buildings.clear()
 	power_lines.clear()
@@ -1907,8 +2105,17 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 	deliveries.clear()
 	prospect_jobs.clear()
 	flags.clear()
+	deposit_depletion.clear()
 	survey_seed = int(state.get("survey_seed", SiteSurvey.DEFAULT_SURVEY_SEED))
-	subsurface = SiteSurvey.generate_subsurface_map(MAP_RADIUS, survey_seed)
+	subsurface = SiteSurvey.generate_subsurface_map(MAP_RADIUS, survey_seed, site_id)
+	for raw_dep: Dictionary in state.get("deposit_depletion", []):
+		var raw_dcell: Array = raw_dep["cell"]
+		var dcell := Vector2i(int(raw_dcell[0]), int(raw_dcell[1]))
+		if is_inside(dcell):
+			deposit_depletion[dcell] = {
+				"ice": maxf(0.0, float(raw_dep.get("ice", 0.0))),
+				"ore": maxf(0.0, float(raw_dep.get("ore", 0.0))),
+			}
 	surveyed.clear()
 	if state.has("surveyed") and state["surveyed"] is Array:
 		for raw_sc: Array in state["surveyed"]:

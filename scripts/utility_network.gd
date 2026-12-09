@@ -224,13 +224,20 @@ static func _raw_production(building: Dictionary, data: Dictionary,
 	var base := float(data.get(layer, 0.0))
 	if base <= EPSILON:
 		return 0.0
+	var scale := 1.0
+	var out_scales: Variant = building.get("output_scale", null)
+	if out_scales is Dictionary:
+		scale = maxf(0.0, float((out_scales as Dictionary).get(layer, 1.0)))
+	if scale <= EPSILON:
+		return 0.0
 	var kind := str(building["kind"])
 	if kind == "solar" and layer == "power" and is_night:
 		return 0.0
+	var scaled := base * scale
 	# Producers with no utility demand (solar in daylight, reactor) are unconditional.
 	if not _has_any_demand(data):
-		return base
-	return base if is_active else 0.0
+		return scaled
+	return scaled if is_active else 0.0
 
 
 static func _recycle_production(building: Dictionary, data: Dictionary,
@@ -296,6 +303,10 @@ static func _evaluate_layer_component(comp_cells: Array[Vector2i], layer: String
 			transport_cap = node_cap if transport_cap < 0.0 else minf(transport_cap, node_cap)
 
 		var demand := float(data.get(layer + "_use", 0.0))
+		if demand > EPSILON:
+			var d_scales: Variant = building.get("demand_scale", null)
+			if d_scales is Dictionary:
+				demand *= maxf(0.0, float((d_scales as Dictionary).get(layer, 1.0)))
 		if demand > EPSILON:
 			total_demand += demand
 			consumers.append({
