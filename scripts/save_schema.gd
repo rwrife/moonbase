@@ -624,7 +624,7 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 	for opt_key in [
 		"survey_seed", "surveyed", "prospect_jobs", "flags",
 		"next_flag_id", "auto_flag_discoveries", "prospect_radius_bonus",
-		"hazards",
+		"hazards", "habitation_labor",
 	]:
 		if raw.has(opt_key):
 			var v: Variant = raw[opt_key]

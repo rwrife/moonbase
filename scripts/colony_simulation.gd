@@ -78,6 +78,8 @@ var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
 ## Seeded forecastable hazard, thermal-runaway and mitigation controller.
 var hazards := HazardSystem.new()
+## Phase 2 tiered habitation, lunar tourism hotel, and labor unrest controller.
+var habitation_labor := HabitationLaborSystem.new()
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -96,6 +98,12 @@ var research_active := ""
 var research_progress := 0.0
 var crew := 0
 var safe_crew := 0
+var tourists := 0
+var tourist_capacity := 0
+var tourism_revenue_last := 0.0
+var comfort_rating := 1.0
+var labor_stage: String = HabitationLaborSystem.STAGE_CALM
+var labor_production_multiplier := 1.0
 var scenario_id := DEFAULT_SCENARIO_ID
 var scenario_flags: Dictionary = {}
 var charter_complete := false
@@ -155,6 +163,13 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	reserve_floor = 0.25
 	hazards.reset()
+	habitation_labor.reset()
+	tourists = 0
+	tourist_capacity = 0
+	tourism_revenue_last = 0.0
+	comfort_rating = 1.0
+	labor_stage = HabitationLaborSystem.STAGE_CALM
+	labor_production_multiplier = 1.0
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -1279,6 +1294,63 @@ func recalculate() -> void:
 	networks = service_networks
 	_refresh_prospect_jobs_status()
 	_refresh_storage_states(layer_graph, layer_results)
+	_sync_habitation_labor_snapshots()
+
+
+func _sync_habitation_labor_snapshots() -> void:
+	var crew_safe := crew > 0 and safe_crew == crew
+	habitation_labor.refresh_snapshots({
+		"buildings": buildings,
+		"catalog": BuildingCatalog.DATA,
+		"blocked": blocked,
+		"surveyed": surveyed,
+		"subsurface": subsurface,
+		"flags": flags,
+		"morale": morale,
+		"crew_safe": crew_safe,
+	})
+	comfort_rating = float(habitation_labor.last_habitation.get("weighted_comfort", 1.0))
+	tourist_capacity = int(habitation_labor.last_tourism.get("tourist_capacity", 0))
+	tourists = int(habitation_labor.last_tourism.get("tourists", 0))
+	labor_stage = habitation_labor.stage
+	labor_production_multiplier = habitation_labor.current_production_multiplier()
+
+
+func get_habitation_summary() -> Dictionary:
+	return habitation_labor.last_habitation.duplicate(true)
+
+
+func get_tourism_summary() -> Dictionary:
+	return habitation_labor.last_tourism.duplicate(true)
+
+
+func get_labor_summary() -> Dictionary:
+	return habitation_labor.last_unrest.duplicate(true)
+
+
+func get_labor_negotiation_options() -> Array[Dictionary]:
+	return habitation_labor.get_negotiation_options(crew, credits, habitation_labor.last_habitation)
+
+
+func negotiate_labor(option_id: String) -> Dictionary:
+	var res := habitation_labor.negotiate(option_id, {
+		"day": day,
+		"crew": crew,
+		"credits": credits,
+		"habitation": habitation_labor.last_habitation,
+	})
+	if not bool(res.get("ok", false)):
+		return res
+	credits -= float(res.get("credit_cost", 0.0))
+	var morale_delta := float(res.get("morale_delta", 0.0))
+	if not is_zero_approx(morale_delta):
+		morale = clampf(morale + morale_delta, 0.0, 100.0)
+	_sync_habitation_labor_snapshots()
+	var msg := str(res.get("report", ""))
+	if not msg.is_empty():
+		report(msg)
+	changed.emit()
+	return res
 
 
 func _refresh_storage_states(layer_graph: Dictionary, layer_results: Dictionary) -> void:
@@ -1328,11 +1400,12 @@ func _build_service_network_summary(
 		var is_active := bool(active_map.get(cell, false))
 		building["active"] = is_active
 		building["status_reason"] = str(reasons.get(cell, "Operational" if is_active else "Offline"))
-		if building["kind"] == "habitat" and is_building_operational(building) and not bool(building.get("isolated", false)):
-			crew += 8
+		var cap := BuildingCatalog.crew_capacity(str(building["kind"]))
+		if cap > 0 and is_building_operational(building) and not bool(building.get("isolated", false)):
+			crew += cap
 			if is_active:
-				local_safe_crew += 8
-				safe_crew += 8
+				local_safe_crew += cap
+				safe_crew += cap
 
 	var missing_crew_access := false
 	for cell in cells:
@@ -1648,18 +1721,45 @@ func _tick_day() -> void:
 		recalculate()
 	var upkeep := 0.0
 	var crew_safe := crew > 0 and safe_crew == crew
+	var prod_mult := habitation_labor.current_production_multiplier()
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
 		var kind: String = building["kind"]
 		upkeep += float(BuildingCatalog.definition(kind)["upkeep"])
-		if building["active"] and crew_safe:
+		if building["active"] and crew_safe and prod_mult > 0.0:
 			if kind == "lab":
-				science += 1.0
+				science += 1.0 * prod_mult
 			elif kind == "mine":
-				exports += 2.0
-				credits += 24.0
+				exports += 2.0 * prod_mult
+				credits += 24.0 * prod_mult
 	credits -= upkeep
 	morale = clampf(morale + (0.5 if crew_safe else -3.0), 0.0, 100.0)
+	var hab_labor_step := habitation_labor.step_day({
+		"day": day,
+		"buildings": buildings,
+		"catalog": BuildingCatalog.DATA,
+		"blocked": blocked,
+		"surveyed": surveyed,
+		"subsurface": subsurface,
+		"flags": flags,
+		"crew": crew,
+		"safe_crew": safe_crew,
+		"morale": morale,
+	})
+	var comfort_delta := float(hab_labor_step.get("comfort_morale_delta", 0.0))
+	var labor_delta := float(hab_labor_step.get("labor_morale_delta", 0.0))
+	if not is_zero_approx(comfort_delta + labor_delta):
+		morale = clampf(morale + comfort_delta + labor_delta, 0.0, 100.0)
+	tourism_revenue_last = float(hab_labor_step.get("tourism_revenue", 0.0))
+	if tourism_revenue_last > 0.0:
+		credits += tourism_revenue_last
+	comfort_rating = float(habitation_labor.last_habitation.get("weighted_comfort", 1.0))
+	tourist_capacity = int(habitation_labor.last_tourism.get("tourist_capacity", 0))
+	tourists = int(habitation_labor.last_tourism.get("tourists", 0))
+	labor_stage = habitation_labor.stage
+	labor_production_multiplier = habitation_labor.current_production_multiplier()
+	for hl_msg: String in hab_labor_step.get("reports", []):
+		report(hl_msg)
 	var needs_recalc := false
 	for cell: Vector2i in buildings:
 		var building: Dictionary = buildings[cell]
@@ -1873,6 +1973,7 @@ func export_state() -> Dictionary:
 		"power_lines": power_line_list,
 		"deliveries": delivery_list,
 		"hazards": hazards.export_state(),
+		"habitation_labor": habitation_labor.export_state(),
 	}
 
 
@@ -2046,6 +2147,10 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 		hazards.import_state(state["hazards"] as Dictionary)
 	else:
 		hazards.reset()
+	if state.has("habitation_labor") and state["habitation_labor"] is Dictionary:
+		habitation_labor.import_state(state["habitation_labor"] as Dictionary)
+	else:
+		habitation_labor.reset()
 	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
 	for raw_job: Dictionary in state.get("prospect_jobs", []):
 		if not (raw_job.get("cell") is Array):

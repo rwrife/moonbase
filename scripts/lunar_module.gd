@@ -142,7 +142,7 @@ func build(kind: String) -> void:
 			_connection_tunnel()
 		"power_line":
 			_power_line()
-		"habitat", "lab":
+		"habitat", "inflatable_hab", "advanced_hab", "hotel", "lab":
 			_pressure_module(canonical)
 		"solar":
 			_solar_array()
@@ -506,7 +506,7 @@ func advance(delta: float) -> void:
 				mechanism.rotation.y = operating_time * 2.5
 			"oxygen":
 				mechanism.position.y = 1.06 + sin(operating_time * 3.0) * 0.065
-			"habitat", "lab", "support_hub":
+			"habitat", "inflatable_hab", "advanced_hab", "hotel", "lab", "support_hub":
 				mechanism.rotation.y = sin(operating_time * 0.35) * 0.65
 			"mine":
 				mechanism.rotation.x = operating_time * 1.8
@@ -1035,13 +1035,23 @@ func _pressure_module(kind: String) -> void:
 		bolt.rotation_degrees.x = 90
 	for y in [0.36, 0.51, 0.66]:
 		_box(body_root, Vector3(0.65, 0.045, 0.14), Vector3(0, y, 1.0), silver)
-	_label("SELENE\nHAB-01" if kind == "habitat" else "SELENE\nSCIENCE", Vector3(0, 1.66, 0.91), 28)
+	var label_text := "SELENE\nSCIENCE"
+	match kind:
+		"habitat":
+			label_text = "SELENE\nHAB-01"
+		"inflatable_hab":
+			label_text = "SELENE\nHAB-02"
+		"advanced_hab":
+			label_text = "SELENE\nHAB-03"
+		"hotel":
+			label_text = "SELENE\nHOTEL"
+	_label(label_text, Vector3(0, 1.66, 0.91), 28)
 	_cylinder(body_root, 0.065, 0.55, Vector3(0.48, 2.18, -0.38), silver)
 	mechanism = Node3D.new()
 	mechanism.name = "TrackingAntenna"
 	mechanism.position = Vector3(0.48, 2.43, -0.38)
 	body_root.add_child(mechanism)
-	_dish(mechanism, 0.28 if kind == "habitat" else 0.4)
+	_dish(mechanism, 0.4 if kind == "lab" else 0.28)
 	_equipment_box(Vector3(-0.52, 1.96, -0.4), Vector3(0.35, 0.3, 0.55))
 	_lamp_strip(Vector3(0.55, 1.68, 0.86), 3, Vector3(0, -0.09, 0))
 

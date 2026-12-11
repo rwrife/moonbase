@@ -44,9 +44,9 @@ static func default_priority(kind: String, data: Dictionary) -> int:
 			return PRIORITY_INFRASTRUCTURE
 		"ice", "oxygen", "radiator":
 			return PRIORITY_LIFE_SUPPORT
-		"habitat":
+		"habitat", "inflatable_hab", "advanced_hab":
 			return PRIORITY_HABITAT
-		"lab", "mine":
+		"lab", "mine", "hotel":
 			return PRIORITY_PRODUCTION
 	for layer in LAYERS:
 		if float(data.get(layer + "_storage", 0.0)) > 0.0:
