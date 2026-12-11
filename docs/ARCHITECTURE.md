@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  habitation_labor_system.gd    # Tiered habitation comfort, lunar tourism hotel proximity, and labor unrest/strikes
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_habitation_labor.gd     # Headless tiered habitation, lunar hotel tourism and labor unrest/negotiation tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +108,16 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Tiered habitation, lunar tourism hotels and labor unrest backend
+
+[`HabitationLaborSystem`](../scripts/habitation_labor_system.gd) owns the Phase 2 simulation backend for tiered habitation, separate lunar tourism hotels, and morale-driven labor unrest/strikes (`#34`), keeping simulation state independent of rendering and UI:
+
+- **Tiered habitation (`BuildingCatalog`):** Basic Hab (`habitat`, 8 crew, neutral baseline comfort), Inflatable Habitat (`inflatable_hab`, 50 crew, higher comfort), and Advanced Habitat Complex (`advanced_hab`, 150 crew, common areas and highest comfort). All habitat tiers share `UtilityNetwork.PRIORITY_HABITAT` and contribute capacity-weighted comfort morale bonuses on safe days.
+- **Lunar Hotel (`hotel`, 20 tourist capacity):** Tracked separately from worker `crew` and prioritized under `UtilityNetwork.PRIORITY_PRODUCTION` so life support and worker habitats stay protected during outages. Daily occupancy and revenue scale with morale and site appeal, gaining scenic bonuses from nearby flagged selenographic landmarks, craters/boulders, and surveyed deposits while suffering industrial penalties near mines and fission reactors.
+- **Escalating labor unrest & transparent negotiations:** Low morale progresses deterministically through `calm` -> `discontent` (95% output) -> `miner_fights` (85% output) -> `slowdown` (65% output) -> `strike` (0% industrial/science/tourism output while life support remains active). During `slowdown` or `strike`, `ColonySimulation.negotiate_labor()` validates and resolves `concession` (credit payout + truce), `build_commitment` (timed habitation upgrade pledge with completion bonus or breach strike), or `shift_adjustment` (5-day 75% output cap with daily morale recovery). State persists cleanly in v2 saves via `SaveSchema`.
+
+Dedicated 3D structure models, BuildDeck cards, and the interactive Strike Negotiation HUD dialog will follow in separate UX/structure PRs.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 

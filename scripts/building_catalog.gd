@@ -53,10 +53,43 @@ const DATA: Dictionary = {
 	"habitat": {
 		"name": "Habitat", "cost": 250, "upkeep": 2, "power_use": 3,
 		"water_use": 2, "oxygen_use": 2, "heat_use": 2,
+		"crew_capacity": 8, "hab_tier": 1,
+		"comfort_rating": 1.0, "comfort_morale_bonus": 0.0,
 		"color": Color(0.78, 0.82, 0.88),
 		"service_ports": [DIR_S, DIR_N],
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
 		"description": "8 crew (2-port chainable). Uses 3 power, 2 water, 2 oxygen and 2 heat."
+	},
+	"inflatable_hab": {
+		"name": "Inflatable habitat", "cost": 520, "upkeep": 4, "power_use": 5,
+		"water_use": 4, "oxygen_use": 4, "heat_use": 4,
+		"crew_capacity": 50, "hab_tier": 2,
+		"comfort_rating": 1.35, "comfort_morale_bonus": 0.6,
+		"color": Color(0.84, 0.86, 0.90),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "50 crew with expanded pressurized volume and higher comfort (+0.6 morale/d when safe)."
+	},
+	"advanced_hab": {
+		"name": "Advanced habitat complex", "cost": 1150, "upkeep": 8, "power_use": 9,
+		"water_use": 7, "oxygen_use": 7, "heat_use": 7,
+		"crew_capacity": 150, "hab_tier": 3,
+		"comfort_rating": 1.75, "comfort_morale_bonus": 1.25,
+		"has_common_areas": true,
+		"color": Color(0.88, 0.90, 0.94),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "150 crew with pressurized common areas and superior comfort (+1.25 morale/d when safe)."
+	},
+	"hotel": {
+		"name": "Lunar hotel", "cost": 720, "upkeep": 5, "power_use": 5,
+		"water_use": 4, "oxygen_use": 4, "heat_use": 4,
+		"tourist_capacity": 20, "tourism_base_rate": 2.5,
+		"requires_crew_access": true,
+		"color": Color(0.88, 0.76, 0.56),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "Houses up to 20 lunar tourists. Revenue rises near flagged landmarks and drops near mines or reactors."
 	},
 	"solar": {
 		"name": "Solar array", "cost": 160, "upkeep": 1, "power": 12,
@@ -165,6 +198,44 @@ static func is_power_only(kind: String) -> bool:
 
 static func is_line_tool(kind: String) -> bool:
 	return bool(definition(kind).get("is_line", false))
+
+
+static func crew_capacity(kind: String) -> int:
+	if not has_kind(kind):
+		return 0
+	return int(definition(kind).get("crew_capacity", 0))
+
+
+static func is_habitat(kind: String) -> bool:
+	return crew_capacity(kind) > 0
+
+
+static func hab_tier(kind: String) -> int:
+	if not has_kind(kind):
+		return 0
+	return int(definition(kind).get("hab_tier", 0))
+
+
+static func comfort_rating(kind: String) -> float:
+	if not has_kind(kind):
+		return 0.0
+	return float(definition(kind).get("comfort_rating", 0.0))
+
+
+static func comfort_morale_bonus(kind: String) -> float:
+	if not has_kind(kind):
+		return 0.0
+	return float(definition(kind).get("comfort_morale_bonus", 0.0))
+
+
+static func tourist_capacity(kind: String) -> int:
+	if not has_kind(kind):
+		return 0
+	return int(definition(kind).get("tourist_capacity", 0))
+
+
+static func is_hotel(kind: String) -> bool:
+	return tourist_capacity(kind) > 0
 
 
 static func storage_layer(kind: String) -> String:
