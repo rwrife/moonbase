@@ -40,13 +40,13 @@ static func default_priority(kind: String, data: Dictionary) -> int:
 	if data.has("priority"):
 		return int(data["priority"])
 	match kind:
-		"link", "support_hub", "tunnel", "power_line", "solar", "reactor", "landing_pad":
+		"link", "support_hub", "tunnel", "power_line", "solar", "reactor", "fusion_reactor", "landing_pad":
 			return PRIORITY_INFRASTRUCTURE
-		"ice", "oxygen", "radiator":
+		"ice", "oxygen", "radiator", "greenhouse":
 			return PRIORITY_LIFE_SUPPORT
 		"habitat":
 			return PRIORITY_HABITAT
-		"lab", "mine":
+		"lab", "mine", "llox_plant", "water_plant", "he3_miner", "electronics_plant", "materials_plant", "observatory", "comms_array", "maintenance_facility", "mass_driver":
 			return PRIORITY_PRODUCTION
 	for layer in LAYERS:
 		if float(data.get(layer + "_storage", 0.0)) > 0.0:

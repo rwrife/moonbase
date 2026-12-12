@@ -143,6 +143,109 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_S, DIR_E, DIR_W],
 		"description": "Receives +4 t supplies every 14-26 days per operational pad (1-port terminal; self-powered)."
+	},
+	"llox_plant": {
+		"name": "LLOX processing plant", "cost": 360, "upkeep": 3, "power_use": 6, "water_use": 2,
+		"color": Color(0.36, 0.72, 0.92),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"commodity_output": "llox", "commodity_rate": 2.0,
+		"description": "Produces 2.0 LLOX propellant/day for orbital export using 6 power and 2 water."
+	},
+	"water_plant": {
+		"name": "Water processing plant", "cost": 320, "upkeep": 3, "power_use": 5, "water_use": 4,
+		"color": Color(0.24, 0.62, 0.86),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"commodity_output": "water", "commodity_rate": 2.5,
+		"description": "Purifies 2.5 export-grade water/day using 5 power and 4 raw water."
+	},
+	"he3_miner": {
+		"name": "Helium-3 miner", "cost": 520, "upkeep": 5, "power_use": 8,
+		"color": Color(0.56, 0.78, 0.94),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_S, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"requires_survey": true,
+		"requires_helium3": true,
+		"commodity_output": "he3", "commodity_rate": 1.5,
+		"description": "Extracts Helium-3 from surveyed He-3 regolith for fusion fuel or high-value export."
+	},
+	"electronics_plant": {
+		"name": "Lunar electronics plant", "cost": 560, "upkeep": 5, "power_use": 8,
+		"color": Color(0.42, 0.56, 0.84),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"commodity_output": "electronics", "commodity_rate": 1.2,
+		"description": "Fabricates 1.2 high-margin lunar electronics/day using 8 power."
+	},
+	"materials_plant": {
+		"name": "Materials processing plant", "cost": 440, "upkeep": 4, "power_use": 7,
+		"color": Color(0.76, 0.64, 0.42),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"commodity_output": "materials", "commodity_rate": 2.0,
+		"description": "Produces 2.0 solar cells & orbital structural materials/day (boosted on ilmenite-rich regolith)."
+	},
+	"greenhouse": {
+		"name": "Greenhouse", "cost": 340, "upkeep": 2, "power_use": 4, "water_use": 3, "heat_use": 2, "oxygen": 4,
+		"color": Color(0.32, 0.78, 0.44),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"food_import_substitution": 1.0,
+		"description": "Grows colony food to offset Earth imports, adds +4 oxygen and improves crew morale."
+	},
+	"observatory": {
+		"name": "Astronomy observatory", "cost": 460, "upkeep": 4, "power_use": 5,
+		"color": Color(0.74, 0.68, 0.90),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"science_output": 2.0,
+		"science_grant_bonus": 75.0,
+		"description": "Generates 2 science/day, boosts cycle science grants and adds +2d solar flare early warning."
+	},
+	"comms_array": {
+		"name": "Communications array", "cost": 300, "upkeep": 2, "power_use": 4,
+		"color": Color(0.82, 0.84, 0.88),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"unlocks_market_ticker": true,
+		"description": "High-gain Earth relay. Unlocks the live Lunar Commodity Market & Event Ticker."
+	},
+	"maintenance_facility": {
+		"name": "Maintenance facility", "cost": 380, "upkeep": 3, "power_use": 5,
+		"color": Color(0.84, 0.62, 0.32),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"requires_crew_access": true,
+		"repair_speed_bonus": 0.5,
+		"spare_parts_discount": 0.35,
+		"description": "Accelerates colony repairs (+50% speed) and reduces spare-parts resupply burn (-35% cost)."
+	},
+	"fusion_reactor": {
+		"name": "Helium-3 fusion reactor", "cost": 1400, "upkeep": 9, "power": 80, "heat": 16,
+		"color": Color(0.36, 0.84, 0.96),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
+		"he3_fuel_use": 0.5,
+		"requires_tech": "helium3_fusion",
+		"description": "80 power and 16 heat with zero meltdown risk. Consumes 0.5 Helium-3/day (late-game unlock)."
+	},
+	"mass_driver": {
+		"name": "Electromagnetic mass driver", "cost": 1800, "upkeep": 10, "power_use": 24,
+		"color": Color(0.92, 0.78, 0.34),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
+		"requires_crew_access": true,
+		"mass_driver_capacity": 25.0,
+		"requires_tech": "electromagnetic_mass_driver",
+		"description": "Bulk orbital launcher (25 t/d at 95% net value) for lunar commodities and endgame exports."
 	}
 }
 
@@ -165,6 +268,18 @@ static func is_power_only(kind: String) -> bool:
 
 static func is_line_tool(kind: String) -> bool:
 	return bool(definition(kind).get("is_line", false))
+
+
+static func required_tech(kind: String) -> String:
+	if not has_kind(kind):
+		return ""
+	return str(definition(kind).get("requires_tech", ""))
+
+
+static func commodity_output(kind: String) -> String:
+	if not has_kind(kind):
+		return ""
+	return str(definition(kind).get("commodity_output", ""))
 
 
 static func storage_layer(kind: String) -> String:

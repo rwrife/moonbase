@@ -78,6 +78,8 @@ var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
 ## Seeded forecastable hazard, thermal-runaway and mitigation controller.
 var hazards := HazardSystem.new()
+## Phase 2 extended lunar industry, fusion power, market ticker and mass-driver controller.
+var industry := IndustrySystem.new()
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -155,6 +157,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	reserve_floor = 0.25
 	hazards.reset()
+	industry.reset(site_seed)
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -348,7 +351,11 @@ func set_solar_shelter(active: bool) -> void:
 func repair_cost(cell: Vector2i) -> Dictionary:
 	if not buildings.has(cell):
 		return {"credits": 0.0, "days": 0}
-	return HazardSystem.repair_estimate(str(buildings[cell]["kind"]), BuildingCatalog.DATA)
+	var estimate := HazardSystem.repair_estimate(str(buildings[cell]["kind"]), BuildingCatalog.DATA)
+	var mult := industry.get_repair_cost_multiplier()
+	if not is_equal_approx(mult, 1.0):
+		estimate["credits"] = maxf(1.0, round(float(estimate["credits"]) * mult))
+	return estimate
 
 
 func repair_error(cell: Vector2i) -> String:
@@ -388,14 +395,22 @@ func start_repair(cell: Vector2i) -> bool:
 	return true
 
 
+func service_cost() -> float:
+	var mult := industry.get_repair_cost_multiplier()
+	if is_equal_approx(mult, 1.0):
+		return HazardSystem.SERVICE_COST
+	return maxf(1.0, round(HazardSystem.SERVICE_COST * mult))
+
+
 func service_error(cell: Vector2i) -> String:
 	if not buildings.has(cell):
 		return "Select a module for preventive maintenance."
 	var building: Dictionary = buildings[cell]
 	if not is_building_operational(building):
 		return "Only operational modules can be serviced."
-	if credits < HazardSystem.SERVICE_COST:
-		return "Need %.0f credits for preventive maintenance." % HazardSystem.SERVICE_COST
+	var cost := service_cost()
+	if credits < cost:
+		return "Need %.0f credits for preventive maintenance." % cost
 	return ""
 
 
@@ -404,13 +419,14 @@ func service_building(cell: Vector2i) -> bool:
 	if not err.is_empty():
 		report(err)
 		return false
-	credits -= HazardSystem.SERVICE_COST
+	var cost := service_cost()
+	credits -= cost
 	var outcome := hazards.service_cell(cell)
 	var averted: Array = outcome.get("averted_hazard_ids", [])
 	if not averted.is_empty():
 		report("Preventive maintenance averted an imminent equipment failure.")
 	else:
-		report("Preventive maintenance completed (%.0f cr)." % HazardSystem.SERVICE_COST)
+		report("Preventive maintenance completed (%.0f cr)." % cost)
 	changed.emit()
 	return true
 
@@ -523,6 +539,18 @@ func is_surveyed(cell: Vector2i) -> bool:
 
 func has_surveyed_ice(cell: Vector2i) -> bool:
 	return is_surveyed(cell) and has_ice(cell)
+
+
+func has_helium3(cell: Vector2i) -> bool:
+	if not is_inside(cell):
+		return false
+	if subsurface.has(cell):
+		return bool(subsurface[cell].get("has_helium3", false))
+	return false
+
+
+func has_surveyed_helium3(cell: Vector2i) -> bool:
+	return is_surveyed(cell) and has_helium3(cell)
 
 
 func raw_subsurface_at(cell: Vector2i) -> Dictionary:
@@ -912,10 +940,15 @@ func placement_error(kind: String, cell: Vector2i) -> String:
 	if power_lines.has(cell) and canonical != "tunnel":
 		return "Remove the power line on this tile first."
 	var def := BuildingCatalog.definition(canonical)
+	var req_tech := str(def.get("requires_tech", ""))
+	if not req_tech.is_empty() and not (req_tech in research_unlocked):
+		return "Requires research unlock: %s." % req_tech
 	if bool(def.get("requires_survey", false)) and not is_surveyed(cell):
 		return "Unsurveyed tile: prospect within Science Lab range before extracting."
 	if canonical == "ice" and not has_ice(cell):
 		return "Ice extractors require a surveyed water-ice deposit."
+	if bool(def.get("requires_helium3", false)) and not has_helium3(cell):
+		return "Helium-3 miners require a surveyed Helium-3 deposit."
 	if credits < float(def["cost"]):
 		return "Insufficient credits."
 	return ""
@@ -1170,6 +1203,8 @@ func recalculate() -> void:
 		var s_ports := BuildingCatalog.world_service_ports(kind, facing)
 		var p_ports := BuildingCatalog.ALL_DIRS if power_lines.has(cell) else BuildingCatalog.world_power_ports(kind, facing)
 		var node := b.duplicate(false)
+		if kind == "fusion_reactor" and industry.fusion_fuel_starved:
+			node["isolated"] = true
 		node["ports"] = {
 			"power": p_ports,
 			"water": s_ports,
@@ -1277,8 +1312,38 @@ func recalculate() -> void:
 			buildings[cell]["service_network"] = s_index
 			buildings[cell]["network"] = s_index
 	networks = service_networks
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		if str(b.get("kind", "")) == "fusion_reactor" and industry.fusion_fuel_starved:
+			b["active"] = false
+			b["powered"] = false
+			b["status_reason"] = "No Helium-3 fuel"
 	_refresh_prospect_jobs_status()
 	_refresh_storage_states(layer_graph, layer_results)
+	industry.refresh_facilities(buildings, BuildingCatalog.DATA)
+
+
+func get_industry_summary() -> Dictionary:
+	return industry.last_summary.duplicate(true)
+
+
+func get_market_ticker() -> Dictionary:
+	return industry.get_market_ticker()
+
+
+func export_commodity(commodity_id: String, amount: float, via_mass_driver: bool = false) -> Dictionary:
+	var res := industry.export_commodity(commodity_id, amount, via_mass_driver)
+	if not bool(res.get("ok", false)):
+		return res
+	credits += float(res.get("revenue", 0.0))
+	exports += float(res.get("amount", 0.0))
+	var msg := str(res.get("report", ""))
+	if not msg.is_empty():
+		report(msg)
+	if bool(res.get("newly_completed_endgame", false)):
+		report("Mass-Driver Endgame achieved! Orbital bulk export corridor established.")
+	changed.emit()
+	return res
 
 
 func _refresh_storage_states(layer_graph: Dictionary, layer_results: Dictionary) -> void:
@@ -1668,7 +1733,7 @@ func _tick_day() -> void:
 			and bool(building.get("repair_active", false))
 		):
 			var total_days := maxi(1, int(building.get("repair_days_total", 2)))
-			var speed := 1.0 if (crew_safe or crew == 0) else 0.5
+			var speed := (1.0 if (crew_safe or crew == 0) else 0.5) * industry.get_repair_speed_multiplier()
 			var progress := minf(1.0, float(building.get("repair_progress", 0.0)) + speed / float(total_days))
 			building["repair_progress"] = progress
 			if progress >= 1.0:
@@ -1700,10 +1765,35 @@ func _tick_day() -> void:
 			needs_recalc = true
 	for msg: String in hazard_step.get("reports", []):
 		report(msg)
+	var was_fusion_starved := industry.fusion_fuel_starved
+	var industry_step := industry.step_day({
+		"day": day,
+		"buildings": buildings,
+		"subsurface": subsurface,
+		"catalog": BuildingCatalog.DATA,
+		"crew_safe": crew_safe,
+	})
+	var ind_science := float(industry_step.get("science_bonus", 0.0))
+	if ind_science > 0.0:
+		science += ind_science
+	var food_savings := float(industry_step.get("food_savings_credits", 0.0))
+	if food_savings > 0.0:
+		credits += food_savings
+	var supply_offset := float(industry_step.get("supply_offset", 0.0))
+	if supply_offset > 0.0:
+		supplies += supply_offset
+	var ind_morale := float(industry_step.get("morale_bonus", 0.0))
+	if ind_morale > 0.0:
+		morale = clampf(morale + ind_morale, 0.0, 100.0)
+	for ind_msg: String in industry_step.get("reports", []):
+		report(ind_msg)
+	if was_fusion_starved != industry.fusion_fuel_starved:
+		needs_recalc = true
 	if needs_recalc:
 		recalculate()
 	if (day - 1) % CYCLE_DAYS == 0:
-		var grant := 300.0 + minf(science * 2.0, 300.0)
+		var obs_grant := industry.get_observatory_grant_bonus(buildings, BuildingCatalog.DATA)
+		var grant := 300.0 + minf(science * 2.0, 300.0) + obs_grant
 		credits += grant
 		report("Funding board awarded %.0f credits for this cycle." % grant)
 	elif (day - 1) % CYCLE_DAYS == DAYLIGHT_DAYS:
@@ -1873,6 +1963,7 @@ func export_state() -> Dictionary:
 		"power_lines": power_line_list,
 		"deliveries": delivery_list,
 		"hazards": hazards.export_state(),
+		"industry": industry.export_state(),
 	}
 
 
@@ -2046,6 +2137,10 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 		hazards.import_state(state["hazards"] as Dictionary)
 	else:
 		hazards.reset()
+	if state.has("industry") and state["industry"] is Dictionary:
+		industry.import_state(state["industry"] as Dictionary)
+	else:
+		industry.reset(site_seed)
 	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
 	for raw_job: Dictionary in state.get("prospect_jobs", []):
 		if not (raw_job.get("cell") is Array):

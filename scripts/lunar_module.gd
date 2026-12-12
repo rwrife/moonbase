@@ -142,13 +142,13 @@ func build(kind: String) -> void:
 			_connection_tunnel()
 		"power_line":
 			_power_line()
-		"habitat", "lab":
+		"habitat", "lab", "greenhouse", "observatory", "comms_array", "maintenance_facility":
 			_pressure_module(canonical)
 		"solar":
 			_solar_array()
-		"ice", "oxygen":
+		"ice", "oxygen", "llox_plant", "water_plant":
 			_processing_module(canonical)
-		"reactor":
+		"reactor", "fusion_reactor":
 			_reactor()
 		"radiator":
 			_radiator_array()
@@ -158,7 +158,7 @@ func build(kind: String) -> void:
 			_water_tank_farm()
 		"oxygen_tank":
 			_oxygen_reserve()
-		"mine":
+		"mine", "he3_miner", "electronics_plant", "materials_plant", "mass_driver":
 			_refinery()
 		"landing_pad":
 			_landing_pad()
@@ -506,9 +506,9 @@ func advance(delta: float) -> void:
 				mechanism.rotation.y = operating_time * 2.5
 			"oxygen":
 				mechanism.position.y = 1.06 + sin(operating_time * 3.0) * 0.065
-			"habitat", "lab", "support_hub":
+			"habitat", "lab", "support_hub", "greenhouse", "observatory", "comms_array", "maintenance_facility":
 				mechanism.rotation.y = sin(operating_time * 0.35) * 0.65
-			"mine":
+			"mine", "he3_miner", "electronics_plant", "materials_plant", "mass_driver":
 				mechanism.rotation.x = operating_time * 1.8
 			"landing_pad":
 				mechanism.rotation.y = sin(operating_time * 0.55) * 0.85
