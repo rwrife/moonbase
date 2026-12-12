@@ -35,4 +35,5 @@ jobs:
           "$engine" --headless --path . --script tests/test_saves.gd
           "$engine" --headless --path . --script tests/test_prospecting.gd
           "$engine" --headless --path . --script tests/test_hazard_system.gd
+          "$engine" --headless --path . --script tests/test_industry_system.gd
           "$engine" --headless --path . --script tests/test_scene.gd

@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  industry_system.gd            # 5-commodity industry, support facilities, He-3 fusion fuel, market ticker & mass driver
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_industry_system.gd      # Headless 5-commodity industry, support facilities, fusion power and mass-driver tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +108,16 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Extended lunar industry, fusion power and mass-driver endgame backend
+
+[`IndustrySystem`](../scripts/industry_system.gd) owns the Phase 2 extended lunar industrial chain, support facilities, Helium-3 fusion fuel economy, live market/event ticker, and Electromagnetic Mass Driver orbital export backend (`#35`), keeping simulation state independent of rendering and UI:
+
+- **5-commodity industrial chain (`BuildingCatalog`):** Adds `llox_plant` (`llox`), `water_plant` (`water`), `he3_miner` (`he3`, gated by surveyed Helium-3 deposits and scaled by `helium3_ppb`), `electronics_plant` (`electronics`), and `materials_plant` (`materials`, boosted on ilmenite-rich regolith).
+- **Support & science facilities:** `greenhouse` (food import substitution + oxygen + morale bonus), `observatory` (+2 science/day, +75 cr cycle science grant bonus, and `+2d` solar flare early warning via `HazardSystem`), `comms_array` (unlocks the deterministic live Market/Event Ticker), and `maintenance_facility` (+50% repair speed and -35% spare-parts repair/service cost).
+- **Late-game unlocks (`#9`) & endgame:** `fusion_reactor` (80 power, 16 heat, zero fission thermal-runaway risk, consumes 0.5 He-3/day with clean fuel starvation/recovery) and `mass_driver` (25 t/d bulk orbital launcher at 95% net market value vs 65% shuttle launches, tracking progress toward the 250 t Mass-Driver Endgame milestone). State persists cleanly in v2 saves via `SaveSchema`.
+
+Dedicated 3D structure models, BuildDeck cards, and Market/Mass-Driver HUD controls will follow in separate UX/structure PRs.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 
