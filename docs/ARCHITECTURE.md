@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  scenario_system.gd            # Authored tutorial, 3 campaign scenarios, configurable sandbox and idempotent rewards
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_scenarios.gd            # Headless scenario catalog validation, tutorial, 3 campaign playthroughs and sandbox tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +108,16 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Tutorial, campaign scenarios and configurable sandbox backend
+
+[`ScenarioSystem`](../scripts/scenario_system.gd) owns authored progression, campaign scenarios, failure rules, and configurable sandbox settings (`#13`), keeping simulation rules independent of rendering and UI:
+
+- **Authored scenarios (`ScenarioSystem.SCENARIOS`):** Defines `founding_charter` (default baseline), `tutorial` (cause/action onboarding without a forced build order), three distinct campaign scenarios (`research_settlement`, `cislunar_fuel_depot`, `mars_support_outpost`) with initial conditions, primary/optional objectives, and explicit win/failure rules, plus `sandbox`.
+- **Configurable sandbox:** `ColonySimulation.start_scenario("sandbox", options)` validates and applies custom `site_seed`, `survey_seed`, `starting_credits`, `funding_multiplier`, `difficulty`, `hazard_severity`, and `destructive_hazards` authoritatively before mutating state.
+- **Idempotent rewards & continued play:** Completed objectives and `rewards_granted` persist in v2 saves via `SaveSchema` (`scenario_state`) so reloading or replaying ticks never fires duplicate rewards, and `ColonySimulation.continue_after_victory()` transitions `won` -> `continued` for optional post-victory expansion.
+
+Scenario-selection menus, objective tracker HUD widgets, and tutorial briefing banners will follow in a separate UX PR.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 

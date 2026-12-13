@@ -78,6 +78,8 @@ var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
 ## Seeded forecastable hazard, thermal-runaway and mitigation controller.
 var hazards := HazardSystem.new()
+## Authored tutorial, campaign scenario, and configurable sandbox controller.
+var scenarios := ScenarioSystem.new()
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -155,6 +157,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	reserve_floor = 0.25
 	hazards.reset()
+	scenarios.configure(DEFAULT_SCENARIO_ID)
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -170,6 +173,45 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	last_report = "Founding grant received. Supply lander approaching; build reliable power before night."
 	recalculate()
 	changed.emit()
+
+
+func start_scenario(new_scenario_id: String, options: Dictionary = {}) -> Dictionary:
+	var probe := ScenarioSystem.new()
+	var res := probe.configure(new_scenario_id, options)
+	if not bool(res.get("ok", false)):
+		return res
+	var cfg: Dictionary = res["config"]
+	reset(int(cfg["site_seed"]), "", int(cfg["survey_seed"]))
+	scenarios.configure(new_scenario_id, options)
+	scenario_id = scenarios.scenario_id
+	credits = float(cfg["starting_credits"])
+	hazards.set_severity(str(cfg["hazard_severity"]))
+	hazards.set_destructive_enabled(bool(cfg["destructive_hazards"]))
+	var def := ScenarioSystem.definition(scenario_id)
+	last_report = "%s: %s" % [str(def["name"]), str(def["summary"])]
+	recalculate()
+	changed.emit()
+	return {"ok": true, "error": "", "scenario": scenarios.get_summary()}
+
+
+func continue_after_victory() -> bool:
+	if not scenarios.continue_after_win():
+		return false
+	report("Continuing colony operations after scenario victory.")
+	changed.emit()
+	return true
+
+
+func get_scenario_summary() -> Dictionary:
+	return scenarios.get_summary()
+
+
+func _active_flag_count() -> int:
+	var count := 0
+	for fid: Variant in flags:
+		if not bool((flags[fid] as Dictionary).get("stowed", false)):
+			count += 1
+	return count
 
 
 func is_fresh_starter_state() -> bool:
@@ -1703,7 +1745,7 @@ func _tick_day() -> void:
 	if needs_recalc:
 		recalculate()
 	if (day - 1) % CYCLE_DAYS == 0:
-		var grant := 300.0 + minf(science * 2.0, 300.0)
+		var grant := (300.0 + minf(science * 2.0, 300.0)) * scenarios.funding_multiplier
 		credits += grant
 		report("Funding board awarded %.0f credits for this cycle." % grant)
 	elif (day - 1) % CYCLE_DAYS == DAYLIGHT_DAYS:
@@ -1714,12 +1756,30 @@ func _tick_day() -> void:
 		])
 	elif credits < 0:
 		report("Budget deficit: exports or board funding are needed.")
-	if (
-		not charter_complete and day >= 30 and science >= 30 and exports >= 40
-		and crew_safe and morale >= 65
-	):
+	var scen_step := scenarios.evaluate_day({
+		"day": day,
+		"is_night": is_night(),
+		"buildings": buildings,
+		"science": science,
+		"exports": exports,
+		"supplies": supplies,
+		"morale": morale,
+		"crew": crew,
+		"safe_crew": safe_crew,
+		"crew_safe": crew_safe,
+		"credits": credits,
+		"active_flags": _active_flag_count(),
+	})
+	var scen_cr := float(scen_step.get("credit_reward", 0.0))
+	if scen_cr > 0.0:
+		credits += scen_cr
+	var scen_mr := float(scen_step.get("morale_reward", 0.0))
+	if not is_zero_approx(scen_mr):
+		morale = clampf(morale + scen_mr, 0.0, 100.0)
+	if scenarios.status == ScenarioSystem.STATUS_WON or scenarios.status == ScenarioSystem.STATUS_CONTINUED:
 		charter_complete = true
-		report("Founding charter complete! Continue expanding or restart.")
+	for scen_msg: String in scen_step.get("reports", []):
+		report(scen_msg)
 	changed.emit()
 
 
@@ -1873,6 +1933,7 @@ func export_state() -> Dictionary:
 		"power_lines": power_line_list,
 		"deliveries": delivery_list,
 		"hazards": hazards.export_state(),
+		"scenario_state": scenarios.export_state(),
 	}
 
 
@@ -2046,6 +2107,7 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 		hazards.import_state(state["hazards"] as Dictionary)
 	else:
 		hazards.reset()
+	scenarios.import_state(state.get("scenario_state", null), scenario_id, charter_complete)
 	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
 	for raw_job: Dictionary in state.get("prospect_jobs", []):
 		if not (raw_job.get("cell") is Array):
