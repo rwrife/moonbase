@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  vehicle_fleet_system.gd       # Home garage, vehicle fleet dispatch, road-preferring A* pathing & permanent tracks
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_vehicle_fleet.gd        # Headless home garage, vehicle jobs, A* road pathing and permanent track tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +108,16 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Home garage, vehicle fleet and permanent regolith tracks backend
+
+[`VehicleFleetSystem`](../scripts/vehicle_fleet_system.gd) owns the simulation and persistence backend for the Home Garage, mobile work fleet, road-preferring A* pathfinding, deferred job queue, and permanent lunar regolith tracks (`#16`), keeping simulation rules independent of rendering and UI:
+
+- **Home Garage (`garage`) & fleet:** `ColonySimulation.enable_home_garage()` establishes a graded Home Garage (protected from demolition in the founding charter) and spawns the starter fleet (`bulldozer`, `construction_rover`, `mining_hauler`).
+- **Deferred vehicle jobs:** `queue_bulldoze_job()`, `queue_build_job()`, and `queue_haul_job()` validate rules and route reachability before charging credits, then dispatch the matching rover. Effects land when the rover arrives and completes work; rovers then chain to the next queued job or return to the garage.
+- **Road-preferring A* pathing & permanent tracks:** Orthogonal A* routes around immovable `blocked` landmarks and occupied buildings while preferring `graded` pads (`0.70`) and existing regolith `tracks` (`0.65`, or `0.55` once worn at 3+ passes). Vehicle movement stamps permanent `passes`, `depth`, and `disturbance` records that deepen on repeated passes and never fade. State persists in v2 saves via `SaveSchema` (`vehicle_fleet`).
+
+`LunarTerrain` GPU track stamping, 3D rover/garage models, and the HUD garage/job queue panel will follow in separate terrain/visuals/UX PRs.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 

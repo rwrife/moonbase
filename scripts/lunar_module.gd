@@ -142,7 +142,7 @@ func build(kind: String) -> void:
 			_connection_tunnel()
 		"power_line":
 			_power_line()
-		"habitat", "lab":
+		"habitat", "lab", "garage":
 			_pressure_module(canonical)
 		"solar":
 			_solar_array()
@@ -506,7 +506,7 @@ func advance(delta: float) -> void:
 				mechanism.rotation.y = operating_time * 2.5
 			"oxygen":
 				mechanism.position.y = 1.06 + sin(operating_time * 3.0) * 0.065
-			"habitat", "lab", "support_hub":
+			"habitat", "lab", "support_hub", "garage":
 				mechanism.rotation.y = sin(operating_time * 0.35) * 0.65
 			"mine":
 				mechanism.rotation.x = operating_time * 1.8
