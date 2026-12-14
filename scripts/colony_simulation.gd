@@ -78,6 +78,8 @@ var reserve_policy: String = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 var reserve_floor := 0.25
 ## Seeded forecastable hazard, thermal-runaway and mitigation controller.
 var hazards := HazardSystem.new()
+## Home Garage, vehicle fleet, road-preferring A* pathing, deferred jobs & permanent tracks.
+var fleet := VehicleFleetSystem.new()
 ## Independent delivery schedules keyed by landing pad building id.
 var deliveries: Dictionary = {}
 var credits := STARTING_CREDITS
@@ -155,6 +157,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	reserve_policy = UtilityNetwork.RESERVE_POLICY_PROTECT_ESSENTIAL
 	reserve_floor = 0.25
 	hazards.reset()
+	fleet.reset()
 	# Starter outpost demonstrates 2-port linear chaining + a 4-way adapter branching to solar.
 	_add(Vector2i(-3, 0), "ice", 1, true)
 	_add(Vector2i(-2, 0), "oxygen", 1, true)
@@ -1100,6 +1103,128 @@ func bulldoze(cell: Vector2i) -> bool:
 	return true
 
 
+func enable_home_garage(cell: Vector2i = Vector2i(1, -2), protect_demolition: bool = true) -> Dictionary:
+	if not is_inside(cell):
+		return {"ok": false, "error": "Outside the surveyed site."}
+	if blocked.has(cell):
+		return {"ok": false, "error": "Blocked by an immovable %s." % blocked[cell]}
+	if buildings.has(cell):
+		return {"ok": false, "error": "This tile is occupied."}
+	graded[cell] = true
+	_add(cell, "garage", 0, true)
+	fleet.initialize_garage(cell, protect_demolition)
+	recalculate()
+	report("Home Garage established at (%d, %d) with bulldozer, construction rover and mining hauler." % [cell.x, cell.y])
+	changed.emit()
+	return {"ok": true, "error": "", "garage_cell": cell}
+
+
+func queue_bulldoze_job(cell: Vector2i) -> Dictionary:
+	var err := bulldoze_error(cell)
+	if not err.is_empty():
+		report(err)
+		return {"ok": false, "error": err}
+	var res := fleet.queue_job(
+		VehicleFleetSystem.JOB_BULLDOZE, cell, {}, MAP_RADIUS, blocked, buildings, graded
+	)
+	if not bool(res.get("ok", false)):
+		report(str(res.get("error", "Cannot queue bulldoze job.")))
+		return res
+	credits -= BULLDOZE_COST
+	report("Bulldoze job queued for (%d, %d); bulldozer dispatched." % [cell.x, cell.y])
+	changed.emit()
+	return res
+
+
+func queue_build_job(kind: String, cell: Vector2i, facing: int = -1) -> Dictionary:
+	var err := placement_error(kind, cell)
+	if not err.is_empty():
+		report(err)
+		return {"ok": false, "error": err}
+	var canonical := BuildingCatalog.canonical_kind(kind)
+	var auto_orient := facing < 0
+	var chosen_facing := compute_auto_facing(canonical, cell) if auto_orient else BuildingCatalog.normalize_facing(facing)
+	var res := fleet.queue_job(
+		VehicleFleetSystem.JOB_BUILD,
+		cell,
+		{"kind": canonical, "facing": chosen_facing, "auto_orient": auto_orient},
+		MAP_RADIUS,
+		blocked,
+		buildings,
+		graded
+	)
+	if not bool(res.get("ok", false)):
+		report(str(res.get("error", "Cannot queue construction job.")))
+		return res
+	credits -= float(BuildingCatalog.definition(canonical)["cost"])
+	report("Construction job queued: %s at (%d, %d); construction rover dispatched." % [
+		BuildingCatalog.definition(canonical)["name"], cell.x, cell.y
+	])
+	changed.emit()
+	return res
+
+
+func queue_haul_job(cell: Vector2i) -> Dictionary:
+	if not is_inside(cell) or not buildings.has(cell):
+		var err := "Select a refinery or extractor to dispatch a mining hauler."
+		report(err)
+		return {"ok": false, "error": err}
+	var res := fleet.queue_job(
+		VehicleFleetSystem.JOB_HAUL, cell, {}, MAP_RADIUS, blocked, buildings, graded
+	)
+	if not bool(res.get("ok", false)):
+		report(str(res.get("error", "Cannot queue haul job.")))
+		return res
+	report("Mining hauler dispatched to (%d, %d)." % [cell.x, cell.y])
+	changed.emit()
+	return res
+
+
+func advance_vehicles(elapsed_days: float) -> bool:
+	if not fleet.enabled or elapsed_days <= 0.0:
+		return false
+	var completed := fleet.advance(elapsed_days, MAP_RADIUS, blocked, buildings, graded)
+	if completed.is_empty():
+		return fleet.vehicles.any(func(v: Dictionary) -> bool:
+			return str(v["state"]) != VehicleFleetSystem.STATE_IDLE
+		)
+	var needs_recalc := false
+	for job: Dictionary in completed:
+		var jkind := str(job["kind"])
+		var jcell: Vector2i = job["cell"]
+		var payload: Dictionary = job.get("payload", {})
+		match jkind:
+			VehicleFleetSystem.JOB_BULLDOZE:
+				graded[jcell] = true
+				report("Bulldozer finished grading (%d, %d)." % [jcell.x, jcell.y])
+			VehicleFleetSystem.JOB_BUILD:
+				var bkind := BuildingCatalog.canonical_kind(str(payload.get("kind", "")))
+				if BuildingCatalog.has_kind(bkind) and not buildings.has(jcell):
+					_stow_flags_at(jcell)
+					if bkind == "power_line":
+						_add_power_line(jcell)
+					else:
+						var f := int(payload.get("facing", 0))
+						var ao := bool(payload.get("auto_orient", true))
+						_add(jcell, bkind, f, ao)
+						_snap_isolated_auto_neighbors(jcell)
+					needs_recalc = true
+					report("Construction rover commissioned %s at (%d, %d)." % [
+						BuildingCatalog.definition(bkind)["name"], jcell.x, jcell.y
+					])
+			VehicleFleetSystem.JOB_HAUL:
+				exports += 1.0
+				credits += 12.0
+				report("Mining hauler delivered regolith payload from (%d, %d) (+12 cr)." % [jcell.x, jcell.y])
+	if needs_recalc:
+		recalculate()
+	return true
+
+
+func get_fleet_summary() -> Dictionary:
+	return fleet.get_summary()
+
+
 func demolish(cell: Vector2i) -> bool:
 	# If a power line crosses over a tunnel (or stands alone), remove the power line first.
 	if power_lines.has(cell):
@@ -1113,6 +1238,9 @@ func demolish(cell: Vector2i) -> bool:
 		report("Select an occupied tile to demolish.")
 		return false
 	var building: Dictionary = buildings[cell]
+	if fleet.is_protected_garage(cell):
+		report("The Home Garage cannot be demolished in the founding charter.")
+		return false
 	var kind: String = building["kind"]
 	var id: int = building["id"]
 	credits += float(BuildingCatalog.definition(kind)["cost"]) * 0.25
@@ -1464,13 +1592,14 @@ func advance(elapsed_days: float) -> void:
 		return
 	var delivery_changed := advance_deliveries(elapsed_days)
 	var prospect_changed := advance_prospect_jobs(elapsed_days)
+	var fleet_changed := advance_vehicles(elapsed_days)
 	day_accumulator += elapsed_days
 	var ticked := false
 	while day_accumulator >= 1.0 - 0.000001:
 		day_accumulator = maxf(0.0, day_accumulator - 1.0)
 		_tick_day()
 		ticked = true
-	if (delivery_changed or prospect_changed) and not ticked:
+	if (delivery_changed or prospect_changed or fleet_changed) and not ticked:
 		changed.emit()
 
 
@@ -1638,6 +1767,7 @@ static func phase_label(phase: String) -> String:
 func tick() -> void:
 	advance_deliveries(1.0)
 	advance_prospect_jobs(1.0)
+	advance_vehicles(1.0)
 	_tick_day()
 
 
@@ -1873,6 +2003,7 @@ func export_state() -> Dictionary:
 		"power_lines": power_line_list,
 		"deliveries": delivery_list,
 		"hazards": hazards.export_state(),
+		"vehicle_fleet": fleet.export_state(),
 	}
 
 
@@ -2046,6 +2177,10 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 		hazards.import_state(state["hazards"] as Dictionary)
 	else:
 		hazards.reset()
+	if state.has("vehicle_fleet") and state["vehicle_fleet"] is Dictionary:
+		fleet.import_state(state["vehicle_fleet"] as Dictionary)
+	else:
+		fleet.reset()
 	# Restore prospecting scan jobs (skipping already-surveyed or out-of-bounds targets).
 	for raw_job: Dictionary in state.get("prospect_jobs", []):
 		if not (raw_job.get("cell") is Array):

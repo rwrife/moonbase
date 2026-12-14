@@ -143,6 +143,14 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_S, DIR_E, DIR_W],
 		"description": "Receives +4 t supplies every 14-26 days per operational pad (1-port terminal; self-powered)."
+	},
+	"garage": {
+		"name": "Home garage", "cost": 280, "upkeep": 1, "power_use": 2,
+		"color": Color(0.86, 0.56, 0.24),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_N, DIR_E, DIR_S, DIR_W],
+		"is_garage": true,
+		"description": "Home depot for colony bulldozers, construction rovers and mining haulers. Protected from demolition."
 	}
 }
 

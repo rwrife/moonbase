@@ -40,7 +40,7 @@ static func default_priority(kind: String, data: Dictionary) -> int:
 	if data.has("priority"):
 		return int(data["priority"])
 	match kind:
-		"link", "support_hub", "tunnel", "power_line", "solar", "reactor", "landing_pad":
+		"link", "support_hub", "tunnel", "power_line", "solar", "reactor", "landing_pad", "garage":
 			return PRIORITY_INFRASTRUCTURE
 		"ice", "oxygen", "radiator":
 			return PRIORITY_LIFE_SUPPORT
