@@ -12,10 +12,14 @@ const MAX_HISTORY := 6
 var speaker_label: Label
 var severity_badge: Label
 var message_label: Label
+var subtitle_label: Label
+var mute_button: Button
+var captions_button: Button
 var action_button: Button
 var history_toggle: Button
 var history_box: VBoxContainer
 var signal_bars: _SignalBars
+var alerts: MissionControlAlerts = MissionControlAlerts.new()
 
 var severity := "nominal"
 var action_kind := ""
@@ -54,6 +58,27 @@ func _ready() -> void:
 	severity_badge.add_theme_color_override("font_color", CapcomTheme.STATUS_OK)
 	header.add_child(severity_badge)
 
+	mute_button = Button.new()
+	mute_button.text = "SFX"
+	mute_button.tooltip_text = "Mute/unmute Mission Control voice & klaxon audio (subtitles remain available)"
+	mute_button.toggle_mode = true
+	mute_button.focus_mode = Control.FOCUS_NONE
+	mute_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(mute_button)
+	mute_button.toggled.connect(func(pressed: bool): set_muted(pressed))
+	header.add_child(mute_button)
+
+	captions_button = Button.new()
+	captions_button.text = "CC"
+	captions_button.tooltip_text = "Toggle Mission Control alert subtitles"
+	captions_button.toggle_mode = true
+	captions_button.set_pressed_no_signal(true)
+	captions_button.focus_mode = Control.FOCUS_NONE
+	captions_button.add_theme_font_size_override("font_size", 11)
+	CapcomTheme.style_pill_button(captions_button, CapcomTheme.ACCENT_CYAN)
+	captions_button.toggled.connect(func(pressed: bool): set_captions_enabled(pressed))
+	header.add_child(captions_button)
+
 	history_toggle = Button.new()
 	history_toggle.text = "LOG"
 	history_toggle.tooltip_text = "Show recent comms log"
@@ -69,6 +94,14 @@ func _ready() -> void:
 	message_label.add_theme_font_size_override("font_size", 13)
 	message_label.add_theme_color_override("font_color", CapcomTheme.TEXT_PRIMARY)
 	root_box.add_child(message_label)
+
+	subtitle_label = Label.new()
+	subtitle_label.text = ""
+	subtitle_label.visible = false
+	subtitle_label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	subtitle_label.add_theme_font_size_override("font_size", 11)
+	subtitle_label.add_theme_color_override("font_color", CapcomTheme.STATUS_WARN)
+	root_box.add_child(subtitle_label)
 
 	var action_row := HBoxContainer.new()
 	action_row.add_theme_constant_override("separation", 6)
@@ -109,6 +142,25 @@ func _panel_style(level: String, pulse: float) -> StyleBoxFlat:
 	return CapcomTheme.make_panel_box(CapcomTheme.BG_PANEL, CapcomTheme.BORDER_SUBTLE, 9, 1, 10, 8)
 
 
+func set_muted(value: bool) -> void:
+	alerts.set_muted(value)
+	if mute_button != null:
+		mute_button.set_pressed_no_signal(value)
+		mute_button.text = "MUTE" if value else "SFX"
+
+
+func set_captions_enabled(value: bool) -> void:
+	alerts.set_captions_enabled(value)
+	if captions_button != null:
+		captions_button.set_pressed_no_signal(value)
+	if subtitle_label != null:
+		subtitle_label.visible = value and not subtitle_label.text.is_empty()
+
+
+func unlock_audio_from_user_gesture() -> bool:
+	return alerts.unlock_audio_from_user_gesture()
+
+
 func set_report(message: String, simulation: ColonySimulation = null, is_paused: bool = false) -> void:
 	paused = is_paused
 	message_label.text = message
@@ -117,6 +169,18 @@ func set_report(message: String, simulation: ColonySimulation = null, is_paused:
 		if history_lines.size() > MAX_HISTORY:
 			history_lines.resize(MAX_HISTORY)
 		_rebuild_history()
+	var day := simulation.day if simulation != null else 1
+	var alert_entry := alerts.process_report(message, day)
+	if not alert_entry.is_empty() and subtitle_label != null:
+		subtitle_label.text = str(alert_entry["subtitle"])
+		var sev := str(alert_entry["severity"])
+		subtitle_label.add_theme_color_override(
+			"font_color",
+			CapcomTheme.STATUS_CRIT if sev == "critical" else (
+				CapcomTheme.STATUS_WARN if sev == "warning" else CapcomTheme.ACCENT_CYAN
+			)
+		)
+		subtitle_label.visible = alerts.captions_enabled
 	_evaluate_context(message, simulation)
 
 

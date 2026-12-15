@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  mission_control_alerts.gd     # Subtitled Mission Control voice/klaxon alerts with mute/CC & Web Audio gesture gate
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_minimap_alerts.gd       # Headless strategic overview minimap lenses & subtitled mission-control alert tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +108,13 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Strategic overview minimap and subtitled mission-control alerts
+
+`OverheadMap` (`scripts/ui/overhead_map.gd`) and [`MissionControlAlerts`](../scripts/mission_control_alerts.gd) implement the toggleable (`M`) Strategic Overview Map and accessible Mission Control voice/klaxon alerts (`#36`):
+
+- **Diagnostic overview lenses (`OverheadMap`):** Expands the 21×21 orbital minimap to 7 lenses (`all`, `power`, `life`/service, `heat`/thermal, `prospect`, `radiation`, `staffing`) rendering crater topography, Power Line and Service Tunnel corridors, Science Lab `R = 5` scan coverage circles, surveyed resource heatmaps (water-ice, ilmenite, Helium-3) with fog-of-war shading, planted Survey Flag diamonds, and reactor thermal warnings.
+- **Subtitled alerts & Web Audio compliance (`MissionControlAlerts`, `CommsBanner`):** Classifies critical colony events (`thermal_runaway`, `solar_flare_forecast`, `prospecting_discovery`, `labor_unrest`, `lander_touchdown`, `life_support_alert`) into captioned Mission Control transcripts with `SFX`/`MUTE` and `CC` controls. Audio playback stays locked until the first real user pointer/keyboard gesture in `ColonyGame._unhandled_input()`, while subtitles remain visible in muted mode.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 

@@ -11,9 +11,11 @@ signal lens_changed(lens: String)
 const LENSES: Array[Array] = [
 	["all", "ALL"],
 	["power", "PWR"],
-	["life", "LIFE"],
-	["heat", "HEAT"],
-	["ops", "OPS"],
+	["life", "SVC"],
+	["heat", "THM"],
+	["prospect", "PROSP"],
+	["radiation", "RAD"],
+	["staffing", "STAFF"],
 ]
 
 var radar_canvas: _RadarCanvas
@@ -120,8 +122,12 @@ func _lens_accent(lens_id: String) -> Color:
 			return CapcomTheme.UTIL_WATER
 		"heat":
 			return CapcomTheme.UTIL_HEAT
-		"ops":
+		"prospect":
 			return Color(0.74, 0.56, 0.94)
+		"radiation":
+			return CapcomTheme.STATUS_WARN
+		"staffing":
+			return CapcomTheme.STATUS_OK
 	return CapcomTheme.ACCENT_CYAN
 
 
@@ -250,16 +256,42 @@ class _RadarCanvas extends Control:
 		var world_span := grid_n * LunarSite.CELL_SIZE
 		var px_per_unit := inner / world_span
 
-		# Frosted ice strip + graded pads
+		# Surveyed resource heatmaps, fog-of-war, ice strip, radiation & graded pads
+		var flare_active := false
+		if simulation.hazards != null:
+			for h: Dictionary in simulation.hazards.ongoing_hazards():
+				if str(h.get("kind", "")) == HazardSystem.HAZARD_SOLAR_FLARE:
+					flare_active = true
+					break
 		for x in range(-r, r + 1):
 			for y in range(-r, r + 1):
 				var cell := Vector2i(x, y)
 				var cr := _cell_rect(cell)
-				if simulation.has_ice(cell):
-					var ice_alpha := 0.36 if lens == "life" else 0.19
-					draw_rect(cr, Color(0.22, 0.72, 0.92, ice_alpha), true)
-				elif simulation.graded.has(cell):
-					draw_rect(cr, Color(0.26, 0.32, 0.40, 0.28), true)
+				if lens == "prospect":
+					if not simulation.is_surveyed(cell):
+						draw_rect(cr, Color(0.02, 0.03, 0.05, 0.62), true)
+					else:
+						var geo: Dictionary = simulation.subsurface.get(cell, {})
+						if bool(geo.get("ice", false)):
+							draw_rect(cr, Color(0.20, 0.78, 0.96, 0.42), true)
+						elif bool(geo.get("has_helium3", false)):
+							draw_rect(cr, Color(0.72, 0.42, 0.96, 0.44), true)
+						elif float(geo.get("ilmenite_pct", 0.0)) >= 9.0:
+							draw_rect(cr, Color(0.92, 0.66, 0.26, 0.34), true)
+						else:
+							draw_rect(cr, Color(0.22, 0.30, 0.38, 0.16), true)
+				elif lens == "radiation":
+					var sheltered_tile := simulation.hazards != null and simulation.hazards.is_crater_sited(cell, simulation.blocked)
+					if sheltered_tile:
+						draw_rect(cr, Color(0.22, 0.72, 0.52, 0.28), true)
+					elif flare_active:
+						draw_rect(cr, Color(0.95, 0.38, 0.18, 0.22), true)
+				else:
+					if simulation.has_surveyed_ice(cell):
+						var ice_alpha := 0.36 if lens == "life" else 0.19
+						draw_rect(cr, Color(0.22, 0.72, 0.92, ice_alpha), true)
+					elif simulation.graded.has(cell):
+						draw_rect(cr, Color(0.26, 0.32, 0.40, 0.28), true)
 
 		# Landmark craters & boulders
 		for crater in SiteSurvey.LANDMARK_CRATERS:
@@ -270,6 +302,35 @@ class _RadarCanvas extends Control:
 		for boulder in SiteSurvey.BOULDERS:
 			var bp := _world_to_canvas(Vector2(boulder.x, boulder.y))
 			draw_circle(bp, maxf(2.0, boulder.z * px_per_unit), Color(0.42, 0.46, 0.52, 0.78))
+
+		# Science Lab prospecting coverage circles (in all and prospect lenses)
+		if lens == "prospect" or lens == "all":
+			var ring_alpha := 0.68 if lens == "prospect" else 0.26
+			for cell: Vector2i in simulation.buildings:
+				var rad_cells := simulation.effective_lab_prospect_radius(cell)
+				if rad_cells > 0:
+					var lpos := _cell_rect(cell).get_center()
+					var r_px := float(rad_cells) * LunarSite.CELL_SIZE * px_per_unit
+					draw_arc(lpos, r_px, 0.0, TAU, 36, Color(0.68, 0.52, 0.96, ring_alpha), 1.3)
+
+		# Planted Survey Flags (in all and prospect lenses)
+		if lens == "prospect" or lens == "all":
+			for fid: Variant in simulation.flags:
+				var f: Dictionary = simulation.flags[fid]
+				if bool(f.get("stowed", false)):
+					continue
+				var fcell: Vector2i = f["cell"]
+				var fcenter := _cell_rect(fcell).get_center()
+				var style := SiteSurvey.flag_style(str(f.get("kind", SiteSurvey.FLAG_NOTE)))
+				var fcol: Color = style["color"]
+				var d := 3.4 if lens == "prospect" else 2.5
+				var diamond := PackedVector2Array([
+					fcenter + Vector2(0, -d),
+					fcenter + Vector2(d, 0),
+					fcenter + Vector2(0, d),
+					fcenter + Vector2(-d, 0),
+				])
+				draw_colored_polygon(diamond, fcol)
 
 		# Network connection links: HV power lines (amber) & service corridors (cyan)
 		var power_cells: Dictionary = {}
@@ -313,7 +374,7 @@ class _RadarCanvas extends Control:
 			var kind: String = b["kind"]
 			var cr := _cell_rect(cell)
 			var pip := cr.grow(-1.0)
-			var col := _pip_color(kind, b)
+			var col := _pip_color(cell, kind, b)
 			draw_rect(pip, col, true)
 
 			var cond := str(b.get("condition", ColonySimulation.CONDITION_OPERATIONAL))
@@ -345,7 +406,7 @@ class _RadarCanvas extends Control:
 			pts.append(pts[0])
 			draw_polyline(pts, Color(0.95, 0.98, 1.0, 0.85), 1.4, true)
 
-	func _pip_color(kind: String, building: Dictionary) -> Color:
+	func _pip_color(cell: Vector2i, kind: String, building: Dictionary) -> Color:
 		var cond := str(building.get("condition", ColonySimulation.CONDITION_OPERATIONAL))
 		if cond == ColonySimulation.CONDITION_DAMAGED:
 			return CapcomTheme.STATUS_CRIT
@@ -365,11 +426,27 @@ class _RadarCanvas extends Control:
 				if kind == "habitat":
 					return CapcomTheme.STATUS_OK if bool(building["active"]) else CapcomTheme.STATUS_CRIT
 			"heat":
-				if float(data.get("heat", 0.0)) > 0.0:
+				if kind == "reactor" and simulation != null and simulation.hazards != null:
+					var temp := simulation.hazards.get_reactor_temp(cell)
+					return CapcomTheme.UTIL_HEAT if temp < 60.0 else CapcomTheme.STATUS_CRIT
+				if float(data.get("heat", 0.0)) > 0.0 or float(data.get("heat_rejection", 0.0)) > 0.0:
 					return CapcomTheme.UTIL_HEAT
 				if float(data.get("heat_use", 0.0)) > 0.0:
 					return CapcomTheme.STATUS_OK if bool(building["active"]) else Color(0.35, 0.62, 1.0)
-			"ops":
-				if kind in ["lab", "mine", "landing_pad"]:
+			"prospect":
+				if kind == "lab":
+					return Color(0.74, 0.56, 0.96) if bool(building["active"]) else CapcomTheme.TEXT_DIM
+				if kind == "ice" or kind == "mine":
 					return data["color"]
+			"radiation":
+				if kind == "habitat":
+					var sheltered := simulation != null and simulation.hazards != null and simulation.hazards.solar_shelter_active
+					return CapcomTheme.STATUS_OK if (bool(building["active"]) or sheltered) else CapcomTheme.STATUS_CRIT
+				if kind == "reactor":
+					return CapcomTheme.STATUS_WARN
+			"staffing":
+				if kind == "habitat":
+					return CapcomTheme.STATUS_OK if bool(building["active"]) else CapcomTheme.STATUS_CRIT
+				if bool(data.get("requires_crew_access", false)):
+					return CapcomTheme.ACCENT_CYAN if bool(building.get("crew_access", false)) else CapcomTheme.STATUS_CRIT
 		return Color(0.28, 0.34, 0.42, 0.65)
