@@ -24,6 +24,7 @@ var history_lines: Array[String] = []
 var history_open := false
 var pulse_time := 0.0
 var paused := false
+var reduced_motion := false
 
 
 func _ready() -> void:
@@ -89,12 +90,14 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
-	signal_bars.paused = paused
-	if severity == "critical" and not paused:
+	signal_bars.paused = paused or reduced_motion
+	if severity == "critical" and not paused and not reduced_motion:
 		pulse_time = fmod(pulse_time + delta * 4.5, TAU)
 		add_theme_stylebox_override("panel", _panel_style("critical", 0.5 + 0.5 * sin(pulse_time)))
-	elif severity != "critical" and pulse_time != 0.0:
+	elif (severity != "critical" or reduced_motion) and pulse_time != 0.0:
 		pulse_time = 0.0
+		if reduced_motion and severity == "critical":
+			add_theme_stylebox_override("panel", _panel_style("critical", 0.0))
 
 
 func _panel_style(level: String, pulse: float) -> StyleBoxFlat:

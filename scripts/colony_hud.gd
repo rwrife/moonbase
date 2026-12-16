@@ -52,6 +52,8 @@ var comms_banner: CommsBanner
 var build_deck: BuildDeck
 var cursor_hint: PanelContainer
 var cursor_hint_label: Label
+var hud_root: Control
+var settings: AccessibilitySettings = AccessibilitySettings.new()
 
 var mode := ""
 var hovered_tool := ""
@@ -61,6 +63,7 @@ var last_simulation: ColonySimulation
 
 func _ready() -> void:
 	var root := Control.new()
+	hud_root = root
 	root.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	root.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root.theme = CapcomTheme.build_root_theme()
@@ -72,6 +75,35 @@ func _ready() -> void:
 	_build_overhead_map(root)
 	_build_deck(root)
 	_build_cursor_hint(root)
+	apply_accessibility_settings()
+
+
+func apply_accessibility_settings() -> void:
+	if hud_root != null:
+		hud_root.scale = Vector2(settings.ui_scale, settings.ui_scale)
+	if comms_banner != null:
+		comms_banner.reduced_motion = settings.reduced_motion
+	if overhead_map != null:
+		overhead_map.set_reduced_motion(settings.reduced_motion)
+
+
+func set_ui_scale(scale_value: float) -> float:
+	var applied := settings.set_ui_scale(scale_value)
+	apply_accessibility_settings()
+	return applied
+
+
+func set_reduced_motion(enabled: bool) -> void:
+	settings.set_reduced_motion(enabled)
+	apply_accessibility_settings()
+
+
+func has_focused_ui_control() -> bool:
+	var vp := get_viewport()
+	if vp == null:
+		return false
+	var owner := vp.gui_get_focus_owner()
+	return owner != null and (owner is LineEdit or owner is TextEdit or owner is SpinBox)
 
 
 func _build_top_bar(root: Control) -> void:

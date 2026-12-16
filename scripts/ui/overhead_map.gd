@@ -140,6 +140,11 @@ func toggle_collapsed() -> void:
 	collapse_button.text = "+" if collapsed else "-"
 
 
+func set_reduced_motion(enabled: bool) -> void:
+	radar_canvas.reduced_motion = enabled
+	radar_canvas.queue_redraw()
+
+
 func update_map(simulation: ColonySimulation, selected: Vector2i, paused: bool) -> void:
 	radar_canvas.simulation = simulation
 	radar_canvas.selected_cell = selected
@@ -177,6 +182,7 @@ class _RadarCanvas extends Control:
 	var camera_quad: PackedVector2Array = PackedVector2Array()
 	var lens := "all"
 	var paused := false
+	var reduced_motion := false
 	var dragging := false
 	var anim_time := 0.0
 
@@ -185,7 +191,7 @@ class _RadarCanvas extends Control:
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 
 	func _process(delta: float) -> void:
-		if paused:
+		if paused or reduced_motion:
 			return
 		anim_time = fmod(anim_time + delta * 3.0, TAU)
 		queue_redraw()
