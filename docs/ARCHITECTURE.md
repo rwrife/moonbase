@@ -28,6 +28,7 @@ scripts/
   colony_simulation.gd          # State, validation, deliveries, economy, charter and state export/import
   utility_network.gd            # Deterministic layered utility solver (storage, priorities, capacity/loss, diagnostics)
   hazard_system.gd              # Seeded hazard forecasting, thermal runaway, mitigation and repair estimates
+  accessibility_settings.gd     # HUD scaling, reduced motion, InputMap rebinding, colorblind badges & Web audio gate
   save_schema.gd                # Versioned data-only v2 schema, strict validation and v1->v2 migration registry
   save_storage_backend.gd       # Atomic desktop file backend, Web localStorage backend and test memory backend
   colony_save_store.gd          # Slot management, overwrite conflict policy, backups and structured errors
@@ -47,6 +48,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_accessibility_ux.gd     # Headless HUD scaling, reduced motion, InputMap rebinding, audio gate & focus tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +108,16 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Colony UX, accessibility, InputMap rebinding and audio settings
+
+[`AccessibilitySettings`](../scripts/accessibility_settings.gd) centralizes player accessibility preferences, InputMap key rebinding, HUD scaling, reduced motion, and Web Audio gesture compliance (`#12`):
+
+- **HUD scaling & reduced motion (`ColonyHUD`, `CommsBanner`, `OverheadMap`):** Clamps `ui_scale` (`0.85`..`1.50`) onto `hud_root` and propagates `reduced_motion` to freeze critical border pulsing, comms signal bars, and radar animation.
+- **InputMap rebinding & UI focus isolation:** Validates rebindable gameplay actions (`pan_*`, `rotate_*`, `pause`, `speed_*`, `rotate_cw`) with conflict rejection and reserved-key protection (`Escape`), preserves secondary arrow keys on camera pan, and guards `ColonyGame._unhandled_input()` when a text input control owns focus.
+- **Audio gesture gate & non-color status:** Enforces Web Audio autoplay compliance by holding effective volume at `0.0` until the first user pointer/key gesture, exposes `master`/`sfx`/`ambience`/`muted` controls with explicit status text, and provides `[OK]`/`[WARN]`/`[CRIT]`/`[OFFLINE]` status badges plus parameter-substituted localization strings.
+
+An interactive Settings modal UI and licensed/original ambient soundscapes will follow in a separate UX/audio PR.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 

@@ -367,6 +367,11 @@ func ground_point(screen_position: Vector2) -> Variant:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if (event is InputEventMouseButton or event is InputEventKey) and event.pressed:
+		if hud != null and hud.settings != null:
+			hud.settings.unlock_audio_from_user_gesture()
+	if event is InputEventKey and hud != null and hud.has_focused_ui_control():
+		return
 	if event.is_action_pressed("pause"):
 		toggle_pause()
 	elif event.is_action_pressed("speed_one"):
