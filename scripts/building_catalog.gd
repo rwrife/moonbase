@@ -143,6 +143,26 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S],
 		"power_ports": [DIR_S, DIR_E, DIR_W],
 		"description": "Receives +4 t supplies every 14-26 days per operational pad (1-port terminal; self-powered)."
+	},
+	"heavy_landing_pad": {
+		"name": "Heavy landing pad", "cost": 520, "upkeep": 2,
+		"footprint": Vector2i(2, 2),
+		"delivery_amount": 8.0,
+		"blast_berm": true,
+		"color": Color(0.90, 0.72, 0.30),
+		"service_ports": [DIR_S],
+		"power_ports": [DIR_S, DIR_E, DIR_W],
+		"description": "2x2 sintered regolith landing pad with raised blast berm (+8 t supplies per open landing window)."
+	},
+	"cargo_depot": {
+		"name": "Cargo depot", "cost": 360, "upkeep": 2, "power_use": 2,
+		"footprint": Vector2i(2, 1),
+		"cargo_capacity": 40.0,
+		"max_containers": 12,
+		"color": Color(0.76, 0.64, 0.40),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "2x1 cargo depot with gantry crane and stacked containers matching colony supply stockpile."
 	}
 }
 
@@ -165,6 +185,38 @@ static func is_power_only(kind: String) -> bool:
 
 static func is_line_tool(kind: String) -> bool:
 	return bool(definition(kind).get("is_line", false))
+
+
+static func footprint_size(kind: String) -> Vector2i:
+	if not has_kind(kind):
+		return Vector2i.ONE
+	var raw: Variant = definition(kind).get("footprint", Vector2i.ONE)
+	if raw is Vector2i:
+		return Vector2i(maxi(1, (raw as Vector2i).x), maxi(1, (raw as Vector2i).y))
+	return Vector2i.ONE
+
+
+static func is_multicell(kind: String) -> bool:
+	var sz := footprint_size(kind)
+	return sz.x > 1 or sz.y > 1
+
+
+static func footprint_cells(kind: String, anchor: Vector2i, facing: int = 0) -> Array[Vector2i]:
+	var sz := footprint_size(kind)
+	var cells: Array[Vector2i] = []
+	for dx in range(sz.x):
+		for dy in range(sz.y):
+			var offset := rotate_dir(Vector2i(dx, dy), facing)
+			cells.append(anchor + offset)
+	cells.sort_custom(func(a: Vector2i, b: Vector2i) -> bool:
+		return a.x < b.x if a.x != b.x else a.y < b.y
+	)
+	return cells
+
+
+static func is_landing_pad(kind: String) -> bool:
+	var c := canonical_kind(kind)
+	return c == "landing_pad" or c == "heavy_landing_pad"
 
 
 static func storage_layer(kind: String) -> String:

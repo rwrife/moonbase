@@ -47,6 +47,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_multicell_logistics.gd  # Headless multi-cell footprint, heavy landing pad, cargo depot & missed-window tests
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction
@@ -106,6 +107,16 @@ Player-facing storage structures (`#20`), HUD cause-chain/reserve overlays, and 
 - **Warning lead time and defensive actions:** Forecasts expose warning countdowns, cause strings, and mitigation options. `ColonySimulation` validates before charging credits for `start_repair(cell)`, `service_building(cell)`, `reinforce_building(cell)`, `set_solar_shelter(active)`, and `scram_reactor(cell)`. Active repairs advance at full speed with safe crew and emergency half-speed during outages so recovery is always possible.
 
 HUD forecast banners, repair/reinforce/SCRAM buttons in `DetailsPanel`, and sandbox severity controls build on this backend in a follow-up UX PR (`#10`).
+
+## Multi-cell footprints, heavy landing pad and cargo depot backend
+
+`BuildingCatalog` and `ColonySimulation` support multi-cell structure footprints (`#22`) before dedicated multi-cell 3D geometry ships:
+
+- **Multi-cell occupancy (`footprint: Vector2i(w, h)`):** `BuildingCatalog.footprint_cells(kind, anchor, facing)` rotates occupied footprint cells deterministically around the anchor. `ColonySimulation.placement_error()` validates every cell before charging credits, `cell_to_anchor` tracks secondary cells so overlaps are rejected, and `demolish()` on any footprint cell frees the entire structure.
+- **Heavy Landing Pad (`heavy_landing_pad`, 2×2) & missed landing windows:** Delivers +8 t supplies per open landing window. Closing a window via `set_landing_window_open(cell, false)` skips approach/touchdown without crediting cargo and increments `missed_windows` while respecting pause/speed.
+- **Cargo Depot (`cargo_depot`, 2×1):** `depot_container_count(cell)` maps colony `supplies` deterministically to `[0..12]` stacked containers across operational depots, and `cargo_storage_capacity()` reports total depot capacity.
+
+Dedicated 3D multi-cell blast-berm pad, gantry-crane cargo depot meshes, and ballistic vacuum dust spray will follow in a separate visuals PR.
 
 ## Subsurface survey, prospecting visuals and 3D survey flags
 

@@ -49,6 +49,8 @@ var colony_id := ""
 var site_seed := DEFAULT_SITE_SEED
 var rng := RandomNumberGenerator.new()
 var buildings: Dictionary = {}
+## Maps every occupied cell (including multi-cell secondary tiles) -> anchor cell in buildings.
+var cell_to_anchor: Dictionary = {}
 ## Dedicated HV power lines keyed by cell (can occupy open tiles or cross over tunnels).
 var power_lines: Dictionary = {}
 ## Cells flattened into construction pads (insertion order is grading order).
@@ -118,6 +120,7 @@ func reset(new_seed: int = DEFAULT_SITE_SEED, new_colony_id: String = "", new_su
 	rng = RandomNumberGenerator.new()
 	rng.seed = site_seed
 	buildings.clear()
+	cell_to_anchor.clear()
 	power_lines.clear()
 	graded.clear()
 	deliveries.clear()
@@ -192,11 +195,14 @@ func is_fresh_starter_state() -> bool:
 func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = true) -> int:
 	var canonical := BuildingCatalog.canonical_kind(kind)
 	var id := next_id
+	var norm_facing := BuildingCatalog.normalize_facing(facing)
+	var fp_cells := BuildingCatalog.footprint_cells(canonical, cell, norm_facing)
 	buildings[cell] = {
 		"id": id,
 		"kind": canonical,
-		"facing": BuildingCatalog.normalize_facing(facing),
+		"facing": norm_facing,
 		"auto_orient": auto_orient,
+		"footprint_cells": fp_cells,
 		"service_mask": 0,
 		"power_mask": 0,
 		"active": false,
@@ -217,9 +223,11 @@ func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = tru
 		"storage_fill": 0.0,
 		"storage_flow": 0,
 	}
-	graded[cell] = true
+	for fc in fp_cells:
+		cell_to_anchor[fc] = cell
+		graded[fc] = true
 	next_id += 1
-	if canonical == "landing_pad":
+	if BuildingCatalog.is_landing_pad(canonical):
 		var entry := {
 			"building_id": id,
 			"cell": cell,
@@ -229,6 +237,8 @@ func _add(cell: Vector2i, kind: String, facing: int = 0, auto_orient: bool = tru
 			"phase_progress": 0.0,
 			"visit_id": 1,
 			"cargo_credited": false,
+			"window_open": true,
+			"missed_windows": 0,
 		}
 		_refresh_delivery_phase(entry)
 		deliveries[id] = entry
@@ -891,26 +901,50 @@ func preview_connection_masks(kind: String, cell: Vector2i, facing: int) -> Dict
 	return {"service": s_mask, "power": p_mask}
 
 
-func placement_error(kind: String, cell: Vector2i) -> String:
+func anchor_for_cell(cell: Vector2i) -> Vector2i:
+	if buildings.has(cell):
+		return cell
+	if cell_to_anchor.has(cell):
+		return cell_to_anchor[cell]
+	return Vector2i(999, 999)
+
+
+func is_cell_occupied(cell: Vector2i) -> bool:
+	return buildings.has(cell) or cell_to_anchor.has(cell)
+
+
+func footprint_cells_for(kind: String, cell: Vector2i, facing: int = 0) -> Array[Vector2i]:
+	return BuildingCatalog.footprint_cells(kind, cell, facing)
+
+
+func placement_error(kind: String, cell: Vector2i, facing: int = 0) -> String:
 	if not BuildingCatalog.has_kind(kind):
 		return "Unknown building type."
 	var canonical := BuildingCatalog.canonical_kind(kind)
-	if not is_inside(cell):
-		return "Outside the surveyed site."
-	if blocked.has(cell):
-		return "An immovable %s blocks this tile." % blocked[cell]
 	if canonical == "power_line":
+		if not is_inside(cell):
+			return "Outside the surveyed site."
+		if blocked.has(cell):
+			return "An immovable %s blocks this tile." % blocked[cell]
 		if power_lines.has(cell):
 			return "This tile already has a power line."
-		if buildings.has(cell) and str(buildings[cell]["kind"]) != "tunnel":
-			return "This tile is occupied by a module."
+		if is_cell_occupied(cell):
+			var anc := anchor_for_cell(cell)
+			if not buildings.has(anc) or str(buildings[anc]["kind"]) != "tunnel":
+				return "This tile is occupied by a module."
 		if credits < float(BuildingCatalog.definition(canonical)["cost"]):
 			return "Insufficient credits."
 		return ""
-	if buildings.has(cell):
-		return "This tile is occupied."
-	if power_lines.has(cell) and canonical != "tunnel":
-		return "Remove the power line on this tile first."
+	var fp_cells := BuildingCatalog.footprint_cells(canonical, cell, facing)
+	for fc in fp_cells:
+		if not is_inside(fc):
+			return "Outside the surveyed site."
+		if blocked.has(fc):
+			return "An immovable %s blocks this tile." % blocked[fc]
+		if is_cell_occupied(fc):
+			return "This tile is occupied."
+		if power_lines.has(fc) and canonical != "tunnel":
+			return "Remove the power line on this tile first."
 	var def := BuildingCatalog.definition(canonical)
 	if bool(def.get("requires_survey", false)) and not is_surveyed(cell):
 		return "Unsurveyed tile: prospect within Science Lab range before extracting."
@@ -923,18 +957,20 @@ func placement_error(kind: String, cell: Vector2i) -> String:
 
 ## Places a module or power line. Pass facing = -1 to auto-orient toward connected neighbors.
 func place(kind: String, cell: Vector2i, facing: int = -1) -> bool:
-	var error := placement_error(kind, cell)
+	var canonical := BuildingCatalog.canonical_kind(kind)
+	var auto_orient := facing < 0
+	var chosen_facing := compute_auto_facing(canonical, cell) if (auto_orient and BuildingCatalog.has_kind(canonical)) else BuildingCatalog.normalize_facing(facing)
+	var error := placement_error(kind, cell, chosen_facing)
 	if not error.is_empty():
 		report(error)
 		return false
-	var canonical := BuildingCatalog.canonical_kind(kind)
 	credits -= float(BuildingCatalog.definition(canonical)["cost"])
-	_stow_flags_at(cell)
 	if canonical == "power_line":
+		_stow_flags_at(cell)
 		_add_power_line(cell)
 	else:
-		var auto_orient := facing < 0
-		var chosen_facing := compute_auto_facing(canonical, cell) if auto_orient else BuildingCatalog.normalize_facing(facing)
+		for fc in BuildingCatalog.footprint_cells(canonical, cell, chosen_facing):
+			_stow_flags_at(fc)
 		_add(cell, canonical, chosen_facing, auto_orient)
 		_snap_isolated_auto_neighbors(cell)
 	recalculate()
@@ -1109,16 +1145,21 @@ func demolish(cell: Vector2i) -> bool:
 		report("Power line dismantled; 25% of construction cost recovered.")
 		changed.emit()
 		return true
-	if not buildings.has(cell):
+	var anchor := anchor_for_cell(cell)
+	if not buildings.has(anchor):
 		report("Select an occupied tile to demolish.")
 		return false
-	var building: Dictionary = buildings[cell]
+	var building: Dictionary = buildings[anchor]
 	var kind: String = building["kind"]
 	var id: int = building["id"]
+	var fp_cells: Array = building.get("footprint_cells", [anchor])
 	credits += float(BuildingCatalog.definition(kind)["cost"]) * 0.25
-	buildings.erase(cell)
+	buildings.erase(anchor)
+	for fc: Vector2i in fp_cells:
+		if cell_to_anchor.get(fc, Vector2i(999, 999)) == anchor:
+			cell_to_anchor.erase(fc)
 	deliveries.erase(id)
-	hazards.on_building_removed(cell)
+	hazards.on_building_removed(anchor)
 	recalculate()
 	report("Module dismantled; 25% of construction cost recovered.")
 	changed.emit()
@@ -1474,6 +1515,56 @@ func advance(elapsed_days: float) -> void:
 		changed.emit()
 
 
+func set_landing_window_open(cell: Vector2i, open: bool) -> bool:
+	var anchor := anchor_for_cell(cell)
+	if not buildings.has(anchor):
+		return false
+	var id := int(buildings[anchor]["id"])
+	if not deliveries.has(id):
+		return false
+	deliveries[id]["window_open"] = open
+	if not open:
+		var entry: Dictionary = deliveries[id]
+		var interval := maxf(DELIVERY_VISIT_DURATION, float(entry.get("interval", SUPPLY_DELIVERY_INTERVAL)))
+		if not bool(entry["cargo_credited"]) and float(entry["cycle_time"]) >= _delivery_approach_time(interval):
+			entry["cycle_time"] = 0.0
+			_refresh_delivery_phase(entry)
+	changed.emit()
+	return true
+
+
+func cargo_storage_capacity() -> float:
+	var total := 0.0
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		if str(b.get("kind", "")) == "cargo_depot" and is_building_operational(b) and not bool(b.get("isolated", false)):
+			total += float(BuildingCatalog.definition("cargo_depot").get("cargo_capacity", 40.0))
+	return total
+
+
+## Returns the deterministic number of visible stacked containers on a cargo depot,
+## scaling directly with the colony's authoritative supply stockpile.
+func depot_container_count(cell: Vector2i) -> int:
+	var anchor := anchor_for_cell(cell)
+	if not buildings.has(anchor):
+		return 0
+	var b: Dictionary = buildings[anchor]
+	if str(b.get("kind", "")) != "cargo_depot" or not is_building_operational(b):
+		return 0
+	var depots: Array[Vector2i] = []
+	for dcell: Vector2i in buildings:
+		var db: Dictionary = buildings[dcell]
+		if str(db.get("kind", "")) == "cargo_depot" and is_building_operational(db) and not bool(db.get("isolated", false)):
+			depots.append(dcell)
+	if depots.is_empty():
+		return 0
+	var share := maxf(0.0, supplies) / float(depots.size())
+	var max_c := int(BuildingCatalog.definition("cargo_depot").get("max_containers", 12))
+	if share <= 0.0001:
+		return 0
+	return clampi(int(ceil(share / 2.0)), 1, max_c)
+
+
 func advance_deliveries(elapsed_days: float) -> bool:
 	if elapsed_days <= 0.0:
 		return false
@@ -1488,6 +1579,10 @@ func advance_deliveries(elapsed_days: float) -> bool:
 			continue
 		var building: Dictionary = buildings[cell]
 		var operational := is_building_operational(building) and bool(building["active"])
+		var window_open := bool(entry.get("window_open", true))
+		var delivery_amount := float(
+			BuildingCatalog.definition(str(building["kind"])).get("delivery_amount", SUPPLY_DELIVERY_AMOUNT)
+		)
 		var remaining := elapsed_days
 		while remaining > 0.000001:
 			var interval := maxf(DELIVERY_VISIT_DURATION, float(entry.get("interval", SUPPLY_DELIVERY_INTERVAL)))
@@ -1513,17 +1608,30 @@ func advance_deliveries(elapsed_days: float) -> bool:
 						entry["cycle_time"] = 0.0
 					remaining = 0.0
 				break
+			if not credited and not window_open:
+				var to_window := approach_t - cycle_time
+				if remaining >= to_window - 0.000001:
+					remaining = maxf(0.0, remaining - maxf(0.0, to_window))
+					entry["cycle_time"] = 0.0
+					entry["visit_id"] = int(entry["visit_id"]) + 1
+					entry["missed_windows"] = int(entry.get("missed_windows", 0)) + 1
+					entry["interval"] = _roll_delivery_interval(id, int(entry["visit_id"]), cell)
+					report("Landing window missed at (%d, %d); no cargo delivered." % [cell.x, cell.y])
+				else:
+					entry["cycle_time"] = cycle_time + remaining
+					remaining = 0.0
+				continue
 			if not credited:
 				var to_credit := credit_t - cycle_time
 				if remaining >= to_credit - 0.000001:
 					remaining = maxf(0.0, remaining - maxf(0.0, to_credit))
 					entry["cycle_time"] = credit_t
 					entry["cargo_credited"] = true
-					supplies += SUPPLY_DELIVERY_AMOUNT
+					supplies += delivery_amount
 					deliveries_completed += 1
 					credited_any = true
-					report("Supply lander delivered %.0f %s supplies to Landing pad #%d." % [
-						SUPPLY_DELIVERY_AMOUNT, SUPPLY_DELIVERY_UNIT, id
+					report("Supply lander delivered %.0f %s supplies to %s #%d." % [
+						delivery_amount, SUPPLY_DELIVERY_UNIT, BuildingCatalog.definition(str(building["kind"]))["name"], id
 					])
 				else:
 					entry["cycle_time"] = cycle_time + remaining
@@ -1777,6 +1885,8 @@ func export_state() -> Dictionary:
 			"interval": float(d.get("interval", SUPPLY_DELIVERY_INTERVAL)),
 			"visit_id": int(d["visit_id"]),
 			"cargo_credited": bool(d["cargo_credited"]),
+			"window_open": bool(d.get("window_open", true)),
+			"missed_windows": int(d.get("missed_windows", 0)),
 		})
 	var surveyed_cells: Array[Vector2i] = []
 	for cell: Vector2i in surveyed:
@@ -1902,6 +2012,7 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 	site_seed = int(state["site_seed"])
 	rng = new_rng
 	buildings.clear()
+	cell_to_anchor.clear()
 	power_lines.clear()
 	graded.clear()
 	deliveries.clear()
@@ -1961,11 +2072,13 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 			condition = CONDITION_OPERATIONAL
 		var facing := BuildingCatalog.normalize_facing(int(raw_b.get("facing", 0)))
 		var auto_orient := bool(raw_b.get("auto_orient", true))
+		var fp_cells := BuildingCatalog.footprint_cells(kind, cell, facing)
 		buildings[cell] = {
 			"id": int(raw_b["id"]),
 			"kind": kind,
 			"facing": facing,
 			"auto_orient": auto_orient,
+			"footprint_cells": fp_cells,
 			"service_mask": 0,
 			"power_mask": 0,
 			"active": false,
@@ -1986,7 +2099,9 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 			"storage_fill": 0.0,
 			"storage_flow": 0,
 		}
-		graded[cell] = true
+		for fc in fp_cells:
+			cell_to_anchor[fc] = cell
+			graded[fc] = true
 		next_id = maxi(next_id, int(raw_b["id"]) + 1)
 	for raw_pl: Dictionary in state.get("power_lines", []):
 		var raw_cell: Array = raw_pl["cell"]
@@ -2005,7 +2120,7 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 		var id := int(raw_d["building_id"])
 		if not buildings.has(cell) or int(buildings[cell]["id"]) != id:
 			continue
-		if buildings[cell]["kind"] != "landing_pad":
+		if not BuildingCatalog.is_landing_pad(str(buildings[cell]["kind"])):
 			continue
 		var visit_id := int(raw_d.get("visit_id", 1))
 		var default_interval := _roll_delivery_interval(id, visit_id, cell)
@@ -2023,13 +2138,15 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 			"phase_progress": 0.0,
 			"visit_id": visit_id,
 			"cargo_credited": bool(raw_d.get("cargo_credited", false)),
+			"window_open": bool(raw_d.get("window_open", true)),
+			"missed_windows": maxi(0, int(raw_d.get("missed_windows", 0))),
 		}
 		_refresh_delivery_phase(entry)
 		deliveries[id] = entry
 	# Ensure every restored landing pad has a delivery schedule.
 	for cell: Vector2i in buildings:
 		var b: Dictionary = buildings[cell]
-		if b["kind"] == "landing_pad" and not deliveries.has(b["id"]):
+		if BuildingCatalog.is_landing_pad(str(b["kind"])) and not deliveries.has(b["id"]):
 			var entry := {
 				"building_id": int(b["id"]),
 				"cell": cell,
@@ -2039,6 +2156,8 @@ func import_state_detailed(raw_state: Variant) -> Dictionary:
 				"phase_progress": 0.0,
 				"visit_id": 1,
 				"cargo_credited": false,
+				"window_open": true,
+				"missed_windows": 0,
 			}
 			_refresh_delivery_phase(entry)
 			deliveries[int(b["id"])] = entry

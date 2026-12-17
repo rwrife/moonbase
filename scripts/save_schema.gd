@@ -541,7 +541,7 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 		if not seen_cells.has(dcell) or int(seen_cells[dcell]["id"]) != bid:
 			return _fail("invalid_schema",
 				"Delivery schedule references missing building #%d at [%d, %d]." % [bid, dcell.x, dcell.y])
-		if str(seen_cells[dcell]["kind"]) != "landing_pad":
+		if not BuildingCatalog.is_landing_pad(str(seen_cells[dcell]["kind"])):
 			return _fail("invalid_schema",
 				"Delivery schedule references non-landing-pad building #%d." % bid)
 		var interval_check := _require_number(
@@ -573,6 +573,8 @@ static func _validate_v2(raw: Dictionary, blocked_map: Dictionary) -> Dictionary
 			"interval": interval_val,
 			"visit_id": int(vid_check["value"]),
 			"cargo_credited": bool(cc_val),
+			"window_open": bool(d.get("window_open", true)),
+			"missed_windows": maxi(0, int(d.get("missed_windows", 0))),
 		})
 
 	var out_state := {
