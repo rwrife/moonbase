@@ -34,9 +34,14 @@ and its motion, and must still read clearly at gameplay zoom.
 | Front | +Z faces the default camera (`facing = 0`); modules rotate in 90° steps (`0..3`) around +Y |
 | Pivot | Model origin is the cell center at pad height; `LunarSite` positions it |
 
-Multi-cell structures (landing pads, large radiators) are not supported by the
-simulation yet. Do not fake them by spilling geometry into neighboring cells.
-They need a footprint change in `ColonySimulation` first.
+### Multi-cell footprints
+
+Multi-cell structures (such as `heavy_landing_pad` 2×2 and `cargo_depot` 2×1) declare `"footprint": Vector2i(w, h)` in `BuildingCatalog.DATA`:
+
+- `BuildingCatalog.footprint_cells(kind, anchor, facing)` computes the deterministic set of occupied grid cells rotated around the anchor cell.
+- `ColonySimulation.placement_error()` validates every cell in the footprint (map bounds, immovable landmarks, existing occupancy, and power-line conflicts) before charging credits, and registers all footprint cells in `cell_to_anchor` and `graded`.
+- Demolishing any cell belonging to a multi-cell structure dismantles the entire structure and frees every occupied footprint cell.
+- 3D meshes must stay strictly inside the union of their declared footprint cells (`±1.15` per cell) and must never spill into undeclared neighboring tiles.
 
 ## Materials and color
 

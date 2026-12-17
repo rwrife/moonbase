@@ -160,8 +160,10 @@ func build(kind: String) -> void:
 			_oxygen_reserve()
 		"mine":
 			_refinery()
-		"landing_pad":
+		"landing_pad", "heavy_landing_pad":
 			_landing_pad()
+		"cargo_depot":
+			_refinery()
 
 	if not (canonical in ["support_hub", "tunnel", "power_line"]):
 		_build_standard_connectors(canonical)
@@ -508,9 +510,9 @@ func advance(delta: float) -> void:
 				mechanism.position.y = 1.06 + sin(operating_time * 3.0) * 0.065
 			"habitat", "lab", "support_hub":
 				mechanism.rotation.y = sin(operating_time * 0.35) * 0.65
-			"mine":
+			"mine", "cargo_depot":
 				mechanism.rotation.x = operating_time * 1.8
-			"landing_pad":
+			"landing_pad", "heavy_landing_pad":
 				mechanism.rotation.y = sin(operating_time * 0.55) * 0.85
 			"radiator":
 				var load_rate := lerpf(0.35, 2.2, heat_load)
