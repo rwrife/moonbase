@@ -44,7 +44,7 @@ static func default_priority(kind: String, data: Dictionary) -> int:
 			return PRIORITY_INFRASTRUCTURE
 		"ice", "oxygen", "radiator":
 			return PRIORITY_LIFE_SUPPORT
-		"habitat":
+		"habitat", "medical_bay", "galley_cupola", "eva_airlock":
 			return PRIORITY_HABITAT
 		"lab", "mine":
 			return PRIORITY_PRODUCTION

@@ -17,6 +17,9 @@ var radiator_phase := 0.0
 var flow_time := 0.0
 var storage_fill := 0.0
 var storage_flow := 0
+var crew_occupancy := 1.0
+var eva_active := false
+var eva_cycle_time := 0.0
 var build_progress := 1.0
 var condition := ColonySimulation.CONDITION_OPERATIONAL
 var repair_progress := 1.0
@@ -51,6 +54,7 @@ var _port_leds: Dictionary = {}
 var mechanism: Node3D
 var status: MeshInstance3D
 var lamps: Array[MeshInstance3D] = []
+var eva_hatch_lamps: Array[MeshInstance3D] = []
 var flow_lamps: Array[MeshInstance3D] = []
 var storage_segments: Array[MeshInstance3D] = []
 var storage_gauge_bar: MeshInstance3D
@@ -144,6 +148,12 @@ func build(kind: String) -> void:
 			_power_line()
 		"habitat", "lab":
 			_pressure_module(canonical)
+		"medical_bay":
+			_medical_bay()
+		"galley_cupola":
+			_galley_cupola()
+		"eva_airlock":
+			_eva_airlock()
 		"solar":
 			_solar_array()
 		"ice", "oxygen":
@@ -289,6 +299,15 @@ func set_storage_state(fill_ratio: float, flow_direction: int) -> void:
 	_apply_storage_visuals()
 
 
+func set_crew_support_state(occupancy: float, is_eva: bool) -> void:
+	var clamped_occ := clampf(occupancy, 0.0, 1.0)
+	if is_equal_approx(crew_occupancy, clamped_occ) and eva_active == is_eva:
+		return
+	crew_occupancy = clamped_occ
+	eva_active = is_eva
+	_apply_visual_state(false)
+
+
 func set_build_progress(progress: float) -> void:
 	var clamped := clampf(progress, 0.0, 1.0)
 	if is_equal_approx(build_progress, clamped):
@@ -385,8 +404,16 @@ func _apply_visual_state(reset_lamps: bool) -> void:
 		status_material.emission = Color(0.08, 0.55, 0.28) if operational_active else Color(0.6, 0.06, 0.015)
 		status_material.emission_energy_multiplier = 1.4 if operational_active else 0.6
 
-	glass.emission = Color(0.8, 0.48, 0.18) if operational_active else Color.BLACK
-	glass.emission_energy_multiplier = 0.65 if operational_active else 0.0
+	var kind_str := str(get_meta("kind", ""))
+	if operational_active and kind_str in ["medical_bay", "galley_cupola", "eva_airlock"]:
+		var lit_windows := crew_occupancy > 0.001
+		var base_color := Color(1.0, 0.72, 0.34) if kind_str == "galley_cupola" else Color(0.84, 0.92, 1.0)
+		glass.emission = base_color if lit_windows else Color.BLACK
+		var max_e := 1.15 if kind_str == "galley_cupola" else 0.85
+		glass.emission_energy_multiplier = lerpf(0.22, max_e, crew_occupancy) if lit_windows else 0.0
+	else:
+		glass.emission = Color(0.8, 0.48, 0.18) if operational_active else Color.BLACK
+		glass.emission_energy_multiplier = 0.65 if operational_active else 0.0
 	if work_light != null:
 		work_light.visible = operational_active
 
@@ -395,8 +422,22 @@ func _apply_visual_state(reset_lamps: bool) -> void:
 			lamp.material_override = lit if operational_active else unlit
 		for i in range(warning_lamps.size()):
 			warning_lamps[i].material_override = warn_lit if (damaged and i == 0) else warn_unlit
+	_apply_eva_hatch_lamps(operational_active)
 	_apply_radiator_pose()
 	_apply_storage_visuals()
+
+
+func _apply_eva_hatch_lamps(operational_active: bool) -> void:
+	if eva_hatch_lamps.is_empty():
+		return
+	if not operational_active or not eva_active:
+		for lamp in eva_hatch_lamps:
+			lamp.material_override = unlit
+		return
+	var phase_a := fposmod(eva_cycle_time * 2.5, 2.0) < 1.0
+	for i in range(eva_hatch_lamps.size()):
+		var on_a := (i % 2 == 0) == phase_a
+		eva_hatch_lamps[i].material_override = warn_lit if on_a else repair_lit
 
 
 func _apply_storage_visuals() -> void:
@@ -506,8 +547,15 @@ func advance(delta: float) -> void:
 				mechanism.rotation.y = operating_time * 2.5
 			"oxygen":
 				mechanism.position.y = 1.06 + sin(operating_time * 3.0) * 0.065
-			"habitat", "lab", "support_hub":
+			"habitat", "lab", "support_hub", "medical_bay":
 				mechanism.rotation.y = sin(operating_time * 0.35) * 0.65
+			"galley_cupola":
+				mechanism.rotation.y = sin(operating_time * 0.25) * 0.55
+			"eva_airlock":
+				if eva_active:
+					eva_cycle_time += delta
+					mechanism.rotation.y = eva_cycle_time * 2.4
+					_apply_eva_hatch_lamps(true)
 			"mine":
 				mechanism.rotation.x = operating_time * 1.8
 			"landing_pad":
@@ -1044,6 +1092,151 @@ func _pressure_module(kind: String) -> void:
 	_dish(mechanism, 0.28 if kind == "habitat" else 0.4)
 	_equipment_box(Vector3(-0.52, 1.96, -0.4), Vector3(0.35, 0.3, 0.55))
 	_lamp_strip(Vector3(0.55, 1.68, 0.86), 3, Vector3(0, -0.09, 0))
+
+
+func _medical_bay() -> void:
+	# Pressure hull with docking-style front hatch, dorsal external medical equipment rack,
+	# and fictional SELENE crimson medical cross emblem (distinct from generic habitat).
+	var hull := _cylinder(body_root, 0.72, 1.50, Vector3(0, 1.15, -0.06), white)
+	hull.rotation_degrees.x = 90
+	for z in [-0.66, -0.22, 0.22, 0.66]:
+		var band := _cylinder(body_root, 0.74, 0.055, Vector3(0, 1.15, z - 0.06), silver)
+		band.rotation_degrees.x = 90
+	for z in [-0.82, 0.70]:
+		var cap := _cylinder(body_root, 0.72, 0.14, Vector3(0, 1.15, z), white, 0.84)
+		cap.rotation_degrees.x = 90 if z > 0 else -90
+	# Raised dorsal medical equipment rack & cryo-supply canisters.
+	_box(body_root, Vector3(0.86, 0.08, 1.24), Vector3(0, 1.90, -0.08), silver)
+	for x in [-0.34, 0.34]:
+		for z in [-0.52, 0.36]:
+			_strut(body_root, Vector3(x, 1.72, z), Vector3(x, 1.92, z), 0.032, silver)
+	for z in [-0.42, -0.08, 0.26]:
+		var tank := _cylinder(body_root, 0.13, 0.26, Vector3(-0.20, 2.08, z), white)
+		tank.rotation_degrees.z = 90
+		_cylinder(body_root, 0.138, 0.04, Vector3(-0.20, 2.08, z), accent).rotation_degrees.z = 90
+	_box(body_root, Vector3(0.28, 0.28, 0.92), Vector3(0.24, 2.08, -0.08), gold)
+	# Side portholes & fictional SELENE medical cross markings on flanks + front.
+	for x in [-0.74, 0.74]:
+		for z in [-0.36, 0.26]:
+			var frame := _cylinder(body_root, 0.13, 0.05, Vector3(x, 1.38, z), silver)
+			frame.rotation_degrees.z = 90
+			var window := _cylinder(body_root, 0.095, 0.058, frame.position, glass)
+			window.rotation_degrees.z = 90
+			windows.append(window)
+		# Side medical placard with crimson cross emblem.
+		var sx: float = float(x) * 1.03
+		_box(body_root, Vector3(0.03, 0.34, 0.34), Vector3(sx, 0.98, -0.06), white)
+		_box(body_root, Vector3(0.04, 0.22, 0.075), Vector3(sx, 0.98, -0.06), accent)
+		_box(body_root, Vector3(0.04, 0.075, 0.22), Vector3(sx, 0.98, -0.06), accent)
+	# Docking-style circular front hatch on +Z + front medical emblem.
+	var collar := _cylinder(body_root, 0.45, 0.14, Vector3(0, 1.12, 0.86), silver)
+	collar.rotation_degrees.x = 90
+	var door := _cylinder(body_root, 0.36, 0.15, Vector3(0, 1.12, 0.89), white)
+	door.rotation_degrees.x = 90
+	_box(body_root, Vector3(0.24, 0.075, 0.04), Vector3(0, 1.12, 0.97), accent)
+	_box(body_root, Vector3(0.075, 0.24, 0.04), Vector3(0, 1.12, 0.97), accent)
+	_label("SELENE\nMED-BAY", Vector3(0, 1.68, 0.84), 26)
+	_cylinder(body_root, 0.055, 0.36, Vector3(0.42, 2.26, -0.44), silver)
+	mechanism = Node3D.new()
+	mechanism.name = "MedTelemetryScanner"
+	mechanism.position = Vector3(0.42, 2.44, -0.44)
+	body_root.add_child(mechanism)
+	_dish(mechanism, 0.22)
+	_lamp_strip(Vector3(0.56, 1.62, 0.82), 3, Vector3(0, -0.09, 0))
+
+
+func _galley_cupola() -> void:
+	# Pressure hull crowned by a prominent elevated octagonal cupola viewport
+	# with warm interior lighting driven by crew occupancy.
+	var hull := _cylinder(body_root, 0.74, 1.48, Vector3(0, 1.10, -0.04), white)
+	hull.rotation_degrees.x = 90
+	for z in [-0.62, 0.0, 0.62]:
+		var band := _cylinder(body_root, 0.755, 0.05, Vector3(0, 1.10, z - 0.04), silver)
+		band.rotation_degrees.x = 90
+	for z in [-0.80, 0.72]:
+		var cap := _cylinder(body_root, 0.74, 0.14, Vector3(0, 1.10, z), white, 0.84)
+		cap.rotation_degrees.x = 90 if z > 0 else -90
+	# Elevated Cupola observation dome (distinct tall silhouette >= 2.55).
+	_cylinder(body_root, 0.60, 0.22, Vector3(0, 1.88, -0.04), silver)
+	_cylinder(body_root, 0.56, 0.42, Vector3(0, 2.18, -0.04), white, 0.78)
+	_cylinder(body_root, 0.44, 0.12, Vector3(0, 2.44, -0.04), gold, 0.70)
+	_cylinder(body_root, 0.46, 0.05, Vector3(0, 2.38, -0.04), accent)
+	# 6 panoramic cupola viewport windows ringed around the dome.
+	for i in range(6):
+		var angle := TAU * float(i) / 6.0
+		var wx := cos(angle) * 0.49
+		var wz := -0.04 + sin(angle) * 0.49
+		var win_frame := _box(body_root, Vector3(0.24, 0.26, 0.06), Vector3(wx, 2.18, wz), dark)
+		win_frame.rotation.y = -angle + PI * 0.5
+		var pane := _box(body_root, Vector3(0.19, 0.20, 0.075), Vector3(wx, 2.18, wz), glass)
+		pane.rotation.y = -angle + PI * 0.5
+		windows.append(pane)
+	# Lower side galley portholes.
+	for x in [-0.76, 0.76]:
+		for z in [-0.28, 0.24]:
+			var pf := _cylinder(body_root, 0.13, 0.05, Vector3(x, 1.24, z), silver)
+			pf.rotation_degrees.z = 90
+			var pw := _cylinder(body_root, 0.095, 0.058, pf.position, glass)
+			pw.rotation_degrees.z = 90
+			windows.append(pw)
+	_label("SELENE\nGALLEY", Vector3(0, 1.62, 0.84), 26)
+	# Top cupola glare-shutter baffle ring (slowly rotates when active).
+	mechanism = Node3D.new()
+	mechanism.name = "CupolaSunBaffle"
+	mechanism.position = Vector3(0, 2.52, -0.04)
+	body_root.add_child(mechanism)
+	_box(mechanism, Vector3(0.56, 0.06, 0.16), Vector3(0, 0.04, 0.14), silver)
+	_box(mechanism, Vector3(0.46, 0.04, 0.12), Vector3(0, 0.08, 0.14), gold)
+	_lamp_strip(Vector3(0.56, 1.56, 0.82), 3, Vector3(0, -0.09, 0))
+
+
+func _eva_airlock() -> void:
+	# Compact/short stepped pressure hull with front suitport EVA hatch,
+	# left external EVA tool rack, right dust-mitigation brush station, and cycling hatch lamps.
+	var hull := _cylinder(body_root, 0.66, 1.04, Vector3(0, 1.12, -0.10), white)
+	hull.rotation_degrees.x = 90
+	for z in [-0.46, 0.0, 0.36]:
+		var band := _cylinder(body_root, 0.68, 0.055, Vector3(0, 1.12, z - 0.10), silver)
+		band.rotation_degrees.x = 90
+	# Short rear pressure bulkhead and front EVA vestibule box.
+	var rear_cap := _cylinder(body_root, 0.66, 0.14, Vector3(0, 1.12, -0.66), white, 0.82)
+	rear_cap.rotation_degrees.x = -90
+	_box(body_root, Vector3(0.96, 1.24, 0.44), Vector3(0, 1.04, 0.56), white)
+	_box(body_root, Vector3(0.98, 0.08, 0.46), Vector3(0, 1.68, 0.56), accent)
+	# Twin vertical suitport / EVA hatch bay on +Z.
+	_box(body_root, Vector3(0.66, 0.92, 0.08), Vector3(0, 1.02, 0.80), dark)
+	for ox in [-0.16, 0.16]:
+		_box(body_root, Vector3(0.24, 0.72, 0.10), Vector3(ox, 1.02, 0.83), silver)
+		var visor := _box(body_root, Vector3(0.14, 0.14, 0.12), Vector3(ox, 1.22, 0.84), glass)
+		windows.append(visor)
+	# Dedicated EVA hatch cycling lamps flanking the suitport (driven by eva_active).
+	for ox in [-0.42, 0.42]:
+		for oy in [1.34, 0.76]:
+			var hlamp := _box(body_root, Vector3(0.075, 0.075, 0.075), Vector3(ox, oy, 0.83), unlit)
+			eva_hatch_lamps.append(hlamp)
+	# Left-side external EVA tool rack.
+	_box(body_root, Vector3(0.24, 0.92, 0.78), Vector3(-0.84, 0.92, -0.02), silver)
+	for tz in [-0.24, 0.0, 0.24]:
+		_cylinder(body_root, 0.032, 0.68, Vector3(-0.92, 0.96, tz), dark)
+		_box(body_root, Vector3(0.08, 0.14, 0.08), Vector3(-0.92, 1.24, tz), accent)
+	# Right-side electrostatic dust-mitigation brush station (rotates ONLY while eva_active).
+	_box(body_root, Vector3(0.26, 0.12, 0.58), Vector3(0.84, 0.44, 0.10), silver)
+	_box(body_root, Vector3(0.26, 0.12, 0.58), Vector3(0.84, 1.48, 0.10), silver)
+	mechanism = Node3D.new()
+	mechanism.name = "DustMitigationBrush"
+	mechanism.position = Vector3(0.84, 0.96, 0.10)
+	body_root.add_child(mechanism)
+	_cylinder(mechanism, 0.12, 0.92, Vector3.ZERO, dark)
+	for i in range(4):
+		var ang := TAU * float(i) / 4.0
+		var bristle := _box(mechanism, Vector3(0.04, 0.84, 0.18), Vector3(cos(ang) * 0.12, 0.0, sin(ang) * 0.12), accent)
+		bristle.rotation.y = -ang
+	# Dorsal pressurization tanks & SELENE AIRLOCK label.
+	for ox in [-0.22, 0.22]:
+		var o2 := _cylinder(body_root, 0.14, 0.68, Vector3(ox, 1.88, -0.10), gold)
+		o2.rotation_degrees.x = 90
+	_label("SELENE\nAIRLOCK", Vector3(0, 1.92, 0.58), 26)
+	_lamp_strip(Vector3(0.56, 1.56, 0.78), 3, Vector3(0, -0.09, 0))
 
 
 func _dish(parent: Node3D, radius: float) -> void:

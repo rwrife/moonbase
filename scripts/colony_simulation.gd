@@ -1279,6 +1279,31 @@ func recalculate() -> void:
 	networks = service_networks
 	_refresh_prospect_jobs_status()
 	_refresh_storage_states(layer_graph, layer_results)
+	_refresh_crew_support_states()
+
+
+func _has_active_eva_activity() -> bool:
+	for job_cell: Vector2i in prospect_jobs:
+		if not bool((prospect_jobs[job_cell] as Dictionary).get("paused", false)):
+			return true
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		if str(b.get("condition", CONDITION_OPERATIONAL)) == CONDITION_REPAIRING and bool(b.get("repair_active", false)):
+			return true
+	return false
+
+
+func _refresh_crew_support_states() -> void:
+	var eva_now := _has_active_eva_activity()
+	var shift_factor := 0.35 if is_night() else 1.0
+	for cell: Vector2i in buildings:
+		var b: Dictionary = buildings[cell]
+		var kind := str(b["kind"])
+		if kind in ["habitat", "medical_bay", "galley_cupola", "eva_airlock"]:
+			var active_crewed := bool(b.get("active", false)) and safe_crew > 0
+			var occ := clampf(float(safe_crew) / 16.0, 0.45, 1.0) * shift_factor if active_crewed else 0.0
+			b["crew_occupancy"] = occ
+			b["eva_active"] = (kind == "eva_airlock") and active_crewed and eva_now
 
 
 func _refresh_storage_states(layer_graph: Dictionary, layer_results: Dictionary) -> void:
@@ -1658,6 +1683,10 @@ func _tick_day() -> void:
 			elif kind == "mine":
 				exports += 2.0
 				credits += 24.0
+			elif kind == "medical_bay":
+				crew_health = minf(100.0, crew_health + float(BuildingCatalog.definition(kind).get("crew_health_bonus", 1.5)))
+			elif kind == "galley_cupola":
+				morale = clampf(morale + float(BuildingCatalog.definition(kind).get("crew_morale_bonus", 0.4)), 0.0, 100.0)
 	credits -= upkeep
 	morale = clampf(morale + (0.5 if crew_safe else -3.0), 0.0, 100.0)
 	var needs_recalc := false
