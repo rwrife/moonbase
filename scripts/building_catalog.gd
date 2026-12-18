@@ -15,7 +15,8 @@ const BIT_W := 8
 
 const ORDER: Array[String] = [
 	"support_hub", "tunnel", "power_line",
-	"habitat", "solar", "reactor", "radiator", "battery",
+	"habitat", "medical_bay", "galley_cupola", "eva_airlock",
+	"solar", "reactor", "radiator", "battery",
 	"ice", "water_tank", "oxygen", "oxygen_tank",
 	"lab", "mine", "landing_pad"
 ]
@@ -57,6 +58,36 @@ const DATA: Dictionary = {
 		"service_ports": [DIR_S, DIR_N],
 		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
 		"description": "8 crew (2-port chainable). Uses 3 power, 2 water, 2 oxygen and 2 heat."
+	},
+	"medical_bay": {
+		"name": "Medical bay", "cost": 320, "upkeep": 3, "power_use": 3,
+		"water_use": 1, "oxygen_use": 1, "heat_use": 2,
+		"crew_health_bonus": 1.5,
+		"requires_crew_access": true,
+		"color": Color(0.88, 0.34, 0.36),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "Pressurized crew medical facility (+1.5 health/d when crewed). Uses 3 power, 1 water, 1 O2, 2 heat."
+	},
+	"galley_cupola": {
+		"name": "Galley cupola", "cost": 290, "upkeep": 2, "power_use": 2,
+		"water_use": 1, "oxygen_use": 1, "heat_use": 2,
+		"crew_morale_bonus": 0.4,
+		"requires_crew_access": true,
+		"color": Color(0.92, 0.74, 0.36),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "Crew recreation & cupola viewport (+0.4 morale/d when crewed). Uses 2 power, 1 water, 1 O2, 2 heat."
+	},
+	"eva_airlock": {
+		"name": "EVA airlock", "cost": 260, "upkeep": 2, "power_use": 2,
+		"oxygen_use": 1, "heat_use": 1,
+		"eva_support": true,
+		"requires_crew_access": true,
+		"color": Color(0.36, 0.72, 0.88),
+		"service_ports": [DIR_S, DIR_N],
+		"power_ports": [DIR_S, DIR_N, DIR_E, DIR_W],
+		"description": "Suitport EVA prep & dust-mitigation airlock. Cycles hatch lamps during active repairs or prospecting."
 	},
 	"solar": {
 		"name": "Solar array", "cost": 160, "upkeep": 1, "power": 12,

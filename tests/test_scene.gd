@@ -43,6 +43,7 @@ func run() -> void:
 	check_storage_structures_visuals(game)
 	check_structure_states(game)
 	check_thermal_radiator_array(game)
+	await check_crew_support_modules(game)
 	await check_prospecting_and_survey_flag_visuals(game)
 	await check_landing_pad_and_supply_ships(game)
 	await check_save_load_and_recovery_ui(game)
@@ -1030,6 +1031,97 @@ func check_prospecting_and_survey_flag_visuals(game: ColonyGame) -> void:
 	var revealed_px := site.overlay_image.get_pixel(scan_cell.x + 10, scan_cell.y + 10)
 	check(revealed_px.a > 0.5,
 		"Completing prospecting scan must clear geological fog-of-war in overlay_image")
+
+	game.restart()
+	await process_frame
+
+
+func check_crew_support_modules(game: ColonyGame) -> void:
+	game.restart()
+	await process_frame
+	var sim := game.simulation
+	sim.credits = 5000.0
+	check(sim.place("reactor", Vector2i(0, -1)), "Power crew support test cluster")
+	check(sim.place("medical_bay", Vector2i(1, 0), 1), "Place Medical Bay on hub East port")
+	check(sim.place("galley_cupola", Vector2i(2, 0), 1), "Chain Galley Cupola onto Medical Bay")
+	check(sim.place("eva_airlock", Vector2i(3, 0), 1), "Chain EVA Airlock onto Galley Cupola")
+	await process_frame
+
+	var med: LunarModule = game.site.models[Vector2i(1, 0)]
+	var galley: LunarModule = game.site.models[Vector2i(2, 0)]
+	var airlock: LunarModule = game.site.models[Vector2i(3, 0)]
+
+	# 1. Footprint bounds across all 16 connector bitmasks & minimum height >= 1.7.
+	for kind in ["medical_bay", "galley_cupola", "eva_airlock"]:
+		var probe := LunarModule.new()
+		game.site.add_child(probe)
+		probe.build(kind)
+		probe.set_active(true)
+		var bounds := module_bounds(probe, probe)
+		check(_fits_cell(bounds), "%s must stay inside single-cell footprint" % kind)
+		check(bounds.size.y >= 1.7, "%s must meet >= 1.7 minimum height (got %.2f)" % [kind, bounds.size.y])
+		check(probe.lamps.size() > 0 and probe.windows.size() > 0 and probe.mechanism != null,
+			"%s must include telemetry lamps, interior windows and functional mechanism" % kind)
+		for mask in range(16):
+			probe.set_connections(mask, mask)
+			check(_fits_cell(module_bounds(probe, probe)),
+				"%s mask %d must stay inside single-cell footprint" % [kind, mask])
+		probe.free()
+
+	# 2. Active motion, interior window lighting driven by occupancy, and frozen paused/offline behavior.
+	var med_yaw_0 := med.mechanism.rotation.y
+	var galley_yaw_0 := galley.mechanism.rotation.y
+	var airlock_yaw_0 := airlock.mechanism.rotation.y
+	check(galley.glass.emission_energy_multiplier > 0.5,
+		"Active crewed Galley Cupola interior windows must be warmly lit")
+	check(airlock.eva_hatch_lamps.size() == 4, "EVA Airlock must have 4 cycling hatch lamps")
+	check(airlock.eva_hatch_lamps.all(func(l: MeshInstance3D): return l.material_override == airlock.unlit),
+		"Airlock hatch lamps must stay unlit when no simulation EVA activity is occurring")
+
+	game.advance(0.25)
+	check(med.mechanism.rotation.y != med_yaw_0 and galley.mechanism.rotation.y != galley_yaw_0,
+		"Active Medical Bay and Galley Cupola mechanisms must advance")
+	check(is_equal_approx(airlock.mechanism.rotation.y, airlock_yaw_0),
+		"EVA Airlock dust brush must stay idle when no EVA is active")
+
+	# Trigger real simulation EVA activity (active repair on solar array) -> airlock cycles hatch lamps & brush!
+	sim.set_building_condition(Vector2i(0, 1), ColonySimulation.CONDITION_DAMAGED)
+	check(sim.start_repair(Vector2i(0, 1)), "Start active repair to trigger simulation EVA state")
+	await process_frame
+	check(airlock.eva_active, "Active colony repair must set EVA Airlock eva_active = true")
+	game.advance(0.25)
+	check(airlock.mechanism.rotation.y != airlock_yaw_0,
+		"EVA Airlock dust-mitigation brush must rotate while simulation EVA is active")
+	check(airlock.eva_hatch_lamps.any(func(l: MeshInstance3D): return l.material_override == airlock.warn_lit),
+		"EVA Airlock hatch lamps must cycle while simulation EVA is active")
+
+	# Pause must freeze all crew-support motion.
+	game.toggle_pause()
+	var paused_med := med.mechanism.rotation.y
+	var paused_airlock := airlock.mechanism.rotation.y
+	game.advance(0.25)
+	check(is_equal_approx(med.mechanism.rotation.y, paused_med)
+		and is_equal_approx(airlock.mechanism.rotation.y, paused_airlock),
+		"Pause must freeze Medical Bay and EVA Airlock mechanisms")
+	game.toggle_pause()
+
+	# Isolating Galley Cupola must turn off interior windows and freeze motion.
+	sim.set_building_isolated(Vector2i(2, 0), true)
+	await process_frame
+	check(not galley.active and is_zero_approx(galley.glass.emission_energy_multiplier),
+		"Offline Galley Cupola interior windows must go dark")
+	var off_galley := galley.mechanism.rotation.y
+	game.advance(0.25)
+	check(is_equal_approx(galley.mechanism.rotation.y, off_galley),
+		"Offline Galley Cupola mechanism must freeze")
+
+	# Verify simulation health & morale bonuses on safe day tick.
+	sim.set_building_isolated(Vector2i(2, 0), false)
+	sim.crew_health = 90.0
+	sim.morale = 75.0
+	sim.tick()
+	check(sim.crew_health > 90.0 and sim.morale > 75.5,
+		"Active Medical Bay and Galley Cupola must boost crew health and morale on safe days")
 
 	game.restart()
 	await process_frame

@@ -153,3 +153,10 @@ unverified details. Historical facts and design proposals are separate.
 Use original or appropriately licensed assets with provenance. Do not import
 original-game assets, branding, screenshots as textures, manual text, or code.
 A contributor licensing policy and title clearance are release prerequisites.
+
+## Crew support modules
+
+Three specialized pressurized crew-support modules extend the habitat core (`#23`):
+- **Medical Bay (`medical_bay`):** Recovers crew health (+1.5/day when crewed and supplied), marked with a dorsal cryo-med equipment rack and fictional `SELENE MED-BAY` crimson cross emblem.
+- **Galley Cupola (`galley_cupola`):** Boosts colony morale (+0.4/day when crewed and supplied) via a prominent elevated 6-pane observation cupola whose warm interior lighting scales with crew occupancy and day/night shift state.
+- **EVA Airlock (`eva_airlock`):** Short suitport vestibule with external EVA tool racks and an electrostatic dust-mitigation brush station; its hatch lamps and brush drum cycle only while authoritative simulation EVA activities (active repairs or prospecting scans) are underway.

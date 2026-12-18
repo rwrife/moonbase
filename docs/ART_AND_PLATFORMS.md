@@ -116,3 +116,10 @@ ReadPixels performance warnings were observed during captures. These checks do
 not establish the proposed performance budgets. Production art, reference-hardware
 measurements, Firefox/lifecycle qualification, and mobile support remain future
 work.
+
+## Crew support structure silhouettes
+
+The crew support modules (`medical_bay`, `galley_cupola`, `eva_airlock`) reuse the pressurized habitat hull language (white cylinder, silver bands, gold MLI, standard connectors) while remaining distinct by silhouette alone:
+- `medical_bay`: dorsal equipment truss rack with cryo canisters, circular docking hatch, and fictional `SELENE MED-BAY` crimson cross markings.
+- `galley_cupola`: tall elevated 6-viewport cupola observation dome with rotating solar-glare baffle and warm occupancy-driven interior glow.
+- `eva_airlock`: compact stepped hull with twin vertical suitport bays, left EVA tool rack, right rotating dust-mitigation brush drum, and EVA-driven cycling hatch lamps.
