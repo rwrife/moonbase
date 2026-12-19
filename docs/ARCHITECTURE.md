@@ -47,6 +47,7 @@ tests/
   test_utility_network.gd      # Headless layered utility network solver tests
   test_saves.gd                # Headless save schema, migration, atomic write, backup and fault tests
   test_prospecting.gd          # Headless subsurface survey, lab-range prospecting and survey flag tests
+  test_stress_200.gd           # Headless 200-module stress benchmark, determinism, mutation safety and scene teardown
   test_scene.gd                # Scene integration smoke tests
   capture_views.gd             # Look-development screenshot capture (needs a display)
 docs/                          # Design, roadmap, technical and art direction

@@ -116,3 +116,14 @@ ReadPixels performance warnings were observed during captures. These checks do
 not establish the proposed performance budgets. Production art, reference-hardware
 measurements, Firefox/lifecycle qualification, and mobile support remain future
 work.
+
+### 200-module headless stress baseline (`tests/test_stress_200.gd`)
+
+Measured locally on Godot 4.7.2 stable (`--headless`, Windows arm64) with 200 placed modules across the 21×21 lunar site over a full 30-day cycle:
+- Average simulation day tick (`ColonySimulation.tick()`): **46.04 ms** (max **81.69 ms**)
+- Per-frame animation step (`ColonyGame.advance(0.1)` across 200 3D module nodes): **2.40 ms**
+- Bulk 200-module scene build & initial sync: **6398.65 ms** (one-time placement/load spike; clean teardown back to 6 starter modules on `restart()`)
+- Static memory usage at 200 modules: **476.2 MiB**
+- Determinism: byte-equivalent state across two independent 30-day runs; pause freezes all animations.
+
+These are headless CPU/memory baseline measurements only; GPU draw-call/frame-time budgets on desktop 1080p and HTTP-served Web 720p (Chromium/Firefox) remain tracked in `#7`.
